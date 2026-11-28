@@ -533,8 +533,7 @@ body{
       <button class="tab-btn" data-tab="cozinha">Cozinha <span class="tab-badge" id="badgeCozinha">0</span></button>
       <button class="tab-btn" data-tab="bar">Bar <span class="tab-badge" id="badgeBar">0</span></button>
       <button class="tab-btn" data-tab="cardapio">Cardápio</button>
-      <button class="tab-btn" data-tab="historico" onclick="selecionarDonoCaixa('adriano')">Caixa - Adriano</button>
-      <button class="tab-btn" data-tab="historico" onclick="selecionarDonoCaixa('anderson')">Caixa - Anderson</button>
+      <button class="tab-btn" data-tab="historico">Caixa</button>
     </div>
     <div class="user-badge" id="userBadge" onclick="toggleUserMenu(event)">
       <div class="user-avatar" id="userAvatarLetra">?</div>
@@ -608,7 +607,6 @@ body{
   </div>
 
   <div class="view" id="view-historico">
-    <div id="avisoDonoCaixa" style="background:var(--panel-2);border:1px solid var(--line);border-radius:8px;padding:10px 14px;font-size:12.5px;color:var(--text-dim);margin-bottom:16px;"></div>
     <div class="filtro-caixa">
       <div class="field-mini">
         <label>De</label>
@@ -637,7 +635,7 @@ body{
       <div class="hist-card"><div class="lbl" id="lblTotalPeriodo">Faturamento hoje</div><div class="val" id="histTotalHoje">R$ 0,00</div></div>
     </div>
 
-    <div class="ticket-section-title" style="color:var(--text-dim);">O que foi vendido</div>
+    <div class="ticket-section-title" style="color:var(--text-dim);" id="tituloItensVendidos">O que foi vendido hoje</div>
     <div id="itensVendidosBox" style="margin-bottom:26px;"></div>
 
     <div class="ticket-section-title" style="color:var(--text-dim);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
@@ -2443,111 +2441,6 @@ function renderGraficoVendas(periodo){
   box.innerHTML = `<div class="grafico-barras">${cols}</div>`;
 }
 
-/* ---------------- DIVISAO DO CAIXA ENTRE OS DOIS DONOS ----------------
-   Regra combinada com o Gilson:
-   - Sempre do Adriano (seg a dom): pesca (entrada), pesca infantil, saco de ceva,
-     ração de ceva e marmita. Os outros itens de Pesca seguem a regra do dia.
-   - Fora da Pesca: de segunda a sexta é tudo do Adriano; sábado e domingo
-     é tudo do Anderson (e o Anderson nunca entra na Pesca).
-   Uma mesma venda pode ter itens de dono diferente (ex: comanda de sábado
-   com pesca + bar), então a divisão é feita item a item, e o rateio da
-   taxa de serviço e da forma de pagamento acompanha a proporção de cada um. */
-let donoCaixaAtivo = 'adriano';
-const NOMES_DONO = { adriano:'Adriano', anderson:'Anderson' };
-
-function selecionarDonoCaixa(dono){
-  donoCaixaAtivo = dono;
-  renderizarListaHistorico();
-}
-
-function diaSemanaLocal(iso){
-  return new Date(iso).getDay(); // 0=domingo ... 6=sábado
-}
-
-// Itens que são SEMPRE do Adriano, qualquer dia da semana (vale pelo nome do item):
-//  - Pesca (entrada), Pesca infantil, saco de ceva 25 kg, ração de ceva e marmita.
-// Todo o resto (inclusive os outros itens da categoria Pesca, como boia, linha, massa...)
-// segue o dia: seg-sex Adriano, sáb-dom Anderson.
-const NOMES_FIXOS_ADRIANO = [
-  /marmita/,
-  /pesca.*(entrada|infantil)|(entrada|infantil).*pesca/,
-  /saco (de )?ceva/,
-  /racao (de )?ceva/
-];
-function itemFixoDoAdriano(item){
-  const nome = String(item.nome||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
-  return NOMES_FIXOS_ADRIANO.some(re=>re.test(nome));
-}
-function donoDoItem(item, diaSemana){
-  if(itemFixoDoAdriano(item)) return 'adriano';
-  const fimDeSemana = (diaSemana === 0 || diaSemana === 6);
-  return fimDeSemana ? 'anderson' : 'adriano';
-}
-
-function pagamentosDaVenda(venda){
-  if(venda.formaPagamento === 'Combinado' && venda.pagamentoDetalhado){
-    return {...venda.pagamentoDetalhado};
-  }
-  return { [venda.formaPagamento || 'Não informado']: venda.total };
-}
-
-function dividirVendaPorDono(venda){
-  const diaSemana = diaSemanaLocal(venda.fechadaEm);
-  const taxaRate = venda.subtotal > 0 ? (venda.taxaServico||0) / venda.subtotal : 0;
-  const itensPorDono = { adriano: [], anderson: [] };
-  (venda.itens||[]).forEach(item=>{
-    itensPorDono[donoDoItem(item, diaSemana)].push(item);
-  });
-  const pagamentosVenda = pagamentosDaVenda(venda);
-  const resultado = {};
-  ['adriano','anderson'].forEach(dono=>{
-    const itensDono = itensPorDono[dono];
-    const subtotal = itensDono.reduce((s,i)=>s+i.preco*i.qtd,0);
-    const taxaServico = subtotal * taxaRate;
-    const total = subtotal + taxaServico;
-    const fracao = venda.total > 0 ? total / venda.total : 0;
-    const pagamentos = {};
-    Object.keys(pagamentosVenda).forEach(metodo=>{
-      const valor = pagamentosVenda[metodo] * fracao;
-      if(valor > 0.004) pagamentos[metodo] = valor;
-    });
-    resultado[dono] = { itens: itensDono, subtotal, taxaServico, total, pagamentos };
-  });
-  return resultado;
-}
-
-// Converte uma venda original num "recorte" só com a parte que pertence
-// a este dono — mesmo formato de uma venda normal, pra todo o resto do
-// código (relatórios, gráfico, impressão) continuar funcionando igual.
-function construirVendaDono(venda, dono){
-  const divisao = dividirVendaPorDono(venda)[dono];
-  if(divisao.itens.length === 0) return null;
-  const metodos = Object.keys(divisao.pagamentos);
-  let formaPagamento, pagamentoDetalhado;
-  if(metodos.length <= 1){
-    formaPagamento = metodos[0] || (venda.formaPagamento || 'Não informado');
-    pagamentoDetalhado = null;
-  } else {
-    formaPagamento = 'Combinado';
-    pagamentoDetalhado = divisao.pagamentos;
-  }
-  return {
-    ...venda,
-    itens: divisao.itens,
-    subtotal: divisao.subtotal,
-    taxaServico: divisao.taxaServico,
-    total: divisao.total,
-    formaPagamento,
-    pagamentoDetalhado,
-    _vendaOriginalId: venda.id,
-    _dividida: divisao.itens.length < venda.itens.length
-  };
-}
-
-function construirVendasPorDono(vendas, dono){
-  return vendas.map(v=>construirVendaDono(v, dono)).filter(Boolean);
-}
-
 /* ---------------- CALCULADORA (estilo Windows, janela movel) ---------------- */
 let calcAtual='0', calcAnterior=null, calcOp=null, calcNovo=true, calcExpTxt='';
 function calcFmt(n){ if(!isFinite(n)) return 'Erro'; return String(parseFloat(Number(n).toPrecision(12))).replace('.',','); }
@@ -2770,7 +2663,7 @@ function renderItensVendidos(){
       <button class="iv-btn" onclick="baixarItensVendidosXlsx()">⬇ Baixar planilha (Excel .xlsx)</button>
     </div>
     <div class="iv-tabela">${tabela}</div>
-    <div class="iv-nota">${escapeHtml('Caixa - ' + (NOMES_DONO[donoCaixaAtivo]||''))} · ${escapeHtml(window.rotuloAtualRelatorio || '')}. Valores dos itens, sem os 10% do garçom. Se um item foi vendido por preços diferentes, aparece uma linha para cada preço.</div>
+    <div class="iv-nota">Caixa · ${escapeHtml(window.rotuloAtualRelatorio || '')}. Valores dos itens, sem os 10% do garçom. Se um item foi vendido por preços diferentes, aparece uma linha para cada preço.</div>
   `;
 }
 
@@ -2818,7 +2711,7 @@ function baixarItensVendidosXlsx(){
   XLSX.utils.book_append_sheet(wb, ws, 'Vendas');
   const periodo = (window.rotuloAtualRelatorio || 'periodo').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '');
   const cat = ivCategoria === 'Todas' ? 'todas-categorias' : ivCategoria.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-zA-Z0-9]+/g,'-').toLowerCase();
-  const nome = `vendas-${donoCaixaAtivo}-${cat}-${periodo}.xlsx`;
+  const nome = `vendas-${cat}-${periodo}.xlsx`;
   XLSX.writeFile(wb, nome);
   mostrarErroSalvamento('Planilha gerada: ' + nome);
 }
@@ -2831,7 +2724,7 @@ function baixarItensVendidosCsv(){
   const csv = '﻿' + m.map(l=>l.map(esc).join(';')).join('\r\n');
   const periodo = (window.rotuloAtualRelatorio || 'periodo').replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '');
   const cat = ivCategoria === 'Todas' ? 'todas-categorias' : ivCategoria.normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-zA-Z0-9]+/g,'-').toLowerCase();
-  const nome = `vendas-${donoCaixaAtivo}-${cat}-${periodo}.csv`;
+  const nome = `vendas-${cat}-${periodo}.csv`;
   const blob = new Blob([csv], {type:'text/csv;charset=utf-8'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -2920,7 +2813,7 @@ function montarRelatorioTexto(periodo, dimensao){
   const totalGeral = linhas.reduce((s,l)=>s+l.valor,0);
   let t = '';
   t += 'FAZENDA PARAISO\n';
-  t += 'CAIXA - ' + (NOMES_DONO[donoCaixaAtivo]||'').toUpperCase() + '\n';
+  t += 'CAIXA\n';
   t += 'RELATORIO DE VENDAS - ' + rotuloDimensao + '\n';
   t += (window.rotuloAtualRelatorio || '') + '\n';
   t += new Date().toLocaleDateString('pt-BR') + ' ' + new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}) + '\n';
@@ -2999,7 +2892,7 @@ function montarResumoFechamentoTexto(periodo){
   const totalGeral = periodo.reduce((s,h)=>s+h.total,0);
   let t = '';
   t += 'FAZENDA PARAISO\n';
-  t += 'CAIXA - ' + (NOMES_DONO[donoCaixaAtivo]||'').toUpperCase() + '\n';
+  t += 'CAIXA\n';
   t += 'FECHAMENTO DE CAIXA - RESUMO COMPLETO\n';
   t += (window.rotuloAtualRelatorio || '') + '\n';
   t += new Date().toLocaleDateString('pt-BR') + ' ' + new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}) + '\n';
@@ -3061,20 +2954,13 @@ function renderizarListaHistorico(){
     return true;
   });
 
-  // Divide cada venda entre os dois donos (Pesca sempre com Adriano; fora
-  // da Pesca, seg-sex é do Adriano e sáb-dom é do Anderson) e só então
-  // aplica o filtro de forma de pagamento, já em cima da parte de cada um.
-  const vendasDono = construirVendasPorDono(periodoBase, donoCaixaAtivo);
-  const periodo = vendasDono.filter(h=>{
+  // Caixa único: aplica o filtro de forma de pagamento sobre todas as vendas do período.
+  const periodo = periodoBase.filter(h=>{
     if(forma==='todas') return true;
     if(h.formaPagamento === forma) return true;
     if(h.formaPagamento === 'Combinado' && h.pagamentoDetalhado && h.pagamentoDetalhado[forma]) return true;
     return false;
   });
-
-  document.getElementById('avisoDonoCaixa').innerHTML = donoCaixaAtivo === 'adriano'
-    ? `<strong>Caixa de ${NOMES_DONO.adriano}</strong> — tudo de segunda a sexta, + entrada/pesca infantil, saco e ração de ceva e marmita em todos os dias (inclusive fim de semana).`
-    : `<strong>Caixa de ${NOMES_DONO.anderson}</strong> — vendas de sábado e domingo (entrada/pesca infantil, saco e ração de ceva e marmita nunca entram aqui, são sempre do Adriano).`;
 
   const hojeISO = dataLocalISO(new Date().toISOString());
   let rotulo = 'no período (todos os dias)';
@@ -3095,6 +2981,8 @@ function renderizarListaHistorico(){
   renderGraficoVendas(periodo);
   window.periodoAtualRelatorio = periodo;
   window.rotuloAtualRelatorio = rotulo;
+  const tIv = document.getElementById('tituloItensVendidos');
+  if(tIv) tIv.textContent = 'O que foi vendido ' + rotulo;
   renderItensVendidos();
   renderRelatorioVendas();
   renderResumoFechamento();
