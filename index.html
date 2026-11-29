@@ -171,6 +171,10 @@ body{
 .user-menu.open{display:block;}
 .user-menu-email{font-size:12.5px;color:var(--text);font-weight:600;padding:4px 6px 2px;word-break:break-all;}
 .user-menu-role{font-size:11px;color:var(--text-dim);padding:0 6px 10px;border-bottom:1px solid var(--line-soft);margin-bottom:8px;}
+.user-menu-novo{
+  width:100%;background:var(--panel-2);color:var(--text);border:1px solid var(--line);padding:9px;border-radius:6px;margin-bottom:8px;
+  font-family:'Oswald',sans-serif;font-weight:600;font-size:12.5px;text-transform:uppercase;cursor:pointer;
+}
 .user-menu-sair{
   width:100%;background:var(--red);color:#fff;border:none;padding:9px;border-radius:6px;
   font-family:'Oswald',sans-serif;font-weight:600;font-size:12.5px;text-transform:uppercase;cursor:pointer;
@@ -541,6 +545,7 @@ body{
       <div class="user-menu" id="userMenu">
         <div class="user-menu-email" id="userMenuEmail">—</div>
         <div class="user-menu-role" id="userMenuRole">—</div>
+        <button class="user-menu-novo" id="btnCriarUsuario" style="display:none;" onclick="abrirCriarUsuario()">+ Criar usuário</button>
         <button class="user-menu-sair" onclick="fazerLogout()">Sair</button>
       </div>
     </div>
@@ -736,6 +741,7 @@ auth.onAuthStateChanged(user=>{
     document.getElementById('userBadgeEmail').textContent = usuarioLogadoEmail;
     document.getElementById('userMenuEmail').textContent = usuarioLogadoEmail;
     document.getElementById('userMenuRole').textContent = isAdmin ? 'Administrador' : 'Operador';
+    document.getElementById('btnCriarUsuario').style.display = isAdmin ? 'block' : 'none';
     document.getElementById('userAvatarLetra').textContent = usuarioLogadoEmail.charAt(0).toUpperCase();
     if(!sistemaJaCarregado){
       sistemaJaCarregado = true;
@@ -779,7 +785,7 @@ function toggleMostrarSenha(){
 }
 
 function fazerLogin(){
-  const email = document.getElementById('loginEmail').value.trim();
+  const email = emailDeUsuario(document.getElementById('loginEmail').value);
   const senha = document.getElementById('loginSenha').value;
   const erroBox = document.getElementById('loginErro');
   erroBox.style.display = 'none';
@@ -2439,6 +2445,84 @@ function renderGraficoVendas(periodo){
     `;
   }).join('');
   box.innerHTML = `<div class="grafico-barras">${cols}</div>`;
+}
+
+/* ---------------- CRIAR USUARIOS (so administrador) ----------------
+   Usa um segundo "app" do Firebase só para criar a conta, assim o administrador
+   continua logado (o createUser normal trocaria o login para o usuário novo).
+   Quem é criado aqui entra como Operador (não edita cardápio nem zera dados). */
+const DOMINIO_PADRAO = 'fazendaparaiso.com';
+function emailDeUsuario(txt){
+  const t = String(txt||'').trim().toLowerCase();
+  if(!t) return '';
+  return t.includes('@') ? t : t.replace(/\s+/g,'') + '@' + DOMINIO_PADRAO;
+}
+function abrirCriarUsuario(){
+  if(!isAdmin) return;
+  mesaAberta = null;
+  document.getElementById('overlay').classList.add('open');
+  document.getElementById('ticketBox').innerHTML = `
+    <div class="ticket-notch"></div>
+    <div class="ticket-head">
+      <div>
+        <h2>Criar usuário</h2>
+        <div class="meta">O novo usuário entra como Operador</div>
+      </div>
+      <button class="ticket-close" onclick="fecharOverlay()">×</button>
+    </div>
+    <div class="ticket-body" style="display:block;">
+      <div id="novoUsuarioMsg" class="login-erro" style="display:none;margin-bottom:12px;"></div>
+      <div class="field-mini" style="margin-bottom:12px;">
+        <label>Nome de usuário ou e-mail</label>
+        <input type="text" id="novoUsuarioEmail" placeholder="Ex: joao  (vira joao@${DOMINIO_PADRAO})" autocapitalize="none" autocomplete="off">
+      </div>
+      <div class="field-mini" style="margin-bottom:12px;">
+        <label>Senha (mínimo 6 caracteres)</label>
+        <input type="text" id="novoUsuarioSenha" autocomplete="off" autocapitalize="none">
+      </div>
+      <button class="btn btn-primary" id="btnSalvarNovoUsuario" style="width:100%;" onclick="criarUsuario()">Criar usuário</button>
+      <p style="font-size:12px;color:var(--text-dim);margin:12px 0 0;line-height:1.4;">Anote a senha e passe para a pessoa. Para trocar a senha ou apagar um usuário, use o painel do Firebase (Authentication).</p>
+    </div>
+  `;
+  setTimeout(()=>{ const i=document.getElementById('novoUsuarioEmail'); if(i) i.focus(); }, 50);
+}
+let secundarioAuth = null;
+function authSecundario(){
+  if(!secundarioAuth){
+    let app;
+    try{ app = firebase.app('Secundario'); }catch(e){ app = firebase.initializeApp(firebaseConfig, 'Secundario'); }
+    secundarioAuth = app.auth();
+  }
+  return secundarioAuth;
+}
+async function criarUsuario(){
+  if(!isAdmin) return;
+  const msg = document.getElementById('novoUsuarioMsg');
+  const btn = document.getElementById('btnSalvarNovoUsuario');
+  const mostrar = (t, ok)=>{ msg.textContent=t; msg.style.display='block'; msg.style.background = ok ? '#DDEBD3' : ''; msg.style.color = ok ? '#2F4A1E' : ''; };
+  const email = emailDeUsuario(document.getElementById('novoUsuarioEmail').value);
+  const senha = document.getElementById('novoUsuarioSenha').value;
+  if(!email){ mostrar('Digite o nome de usuário ou e-mail.'); return; }
+  if(senha.length < 6){ mostrar('A senha precisa ter pelo menos 6 caracteres.'); return; }
+  btn.disabled = true; btn.textContent = 'Criando...';
+  try{
+    const a = authSecundario();
+    await a.createUserWithEmailAndPassword(email, senha);
+    await a.signOut();
+    mostrar(`Usuário criado! Login: ${email}  ·  Senha: ${senha}`, true);
+    document.getElementById('novoUsuarioEmail').value = '';
+    document.getElementById('novoUsuarioSenha').value = '';
+  }catch(err){
+    let t = 'Não foi possível criar o usuário.';
+    if(err.code === 'auth/email-already-in-use') t = 'Já existe um usuário com esse nome/e-mail.';
+    else if(err.code === 'auth/invalid-email') t = 'E-mail inválido.';
+    else if(err.code === 'auth/weak-password') t = 'Senha muito fraca. Use pelo menos 6 caracteres.';
+    else if(err.code === 'auth/operation-not-allowed') t = 'O login por e-mail e senha não está ativado no Firebase.';
+    else if(err.code === 'auth/network-request-failed') t = 'Sem internet. Tente de novo.';
+    mostrar(t);
+  }finally{
+    btn.disabled = false; btn.textContent = 'Criar usuário';
+  }
 }
 
 /* ---------------- CALCULADORA (estilo Windows, janela movel) ---------------- */
