@@ -368,6 +368,12 @@ body{
 .toggle-off{background:rgba(193,67,46,.16);color:#8F2F1F;}
 .toggle-cozinha{background:rgba(217,164,65,.20);color:#8A6320;}
 .toggle-bar{background:rgba(74,64,168,.16);color:#4A40A8;}
+.toggle-pesca{background:rgba(32,128,150,.16);color:#14697C;}
+.toggle-outros{background:rgba(122,111,93,.20);color:#5A5040;}
+.preco-edit{display:flex;align-items:center;gap:6px;}
+.preco-edit .rs{font-size:12px;color:var(--text-dim);font-family:'IBM Plex Mono',monospace;}
+.mini-salvar{font-size:11px;padding:6px 10px;border-radius:6px;border:1px solid var(--green);background:transparent;color:var(--green-dark);font-weight:700;cursor:pointer;}
+.mini-salvar:active{background:rgba(107,132,82,.15);}
 .mini-del{background:none;border:none;color:#A6493C;cursor:pointer;font-size:16px;}
 
 /* ---------- COZINHA ---------- */
@@ -400,6 +406,10 @@ body{
   background:var(--panel);border:1px solid var(--line-soft);border-radius:8px;padding:12px 16px;
   display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;
 }
+.hist-cols{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start;}
+.hist-cols .col-tit{font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-dim);margin-bottom:8px;font-weight:600;}
+@media(max-width:820px){.hist-cols{grid-template-columns:1fr;}}
+.hist-row .esq{min-width:0;}
 .hist-row .esq{display:flex;flex-direction:column;gap:2px;}
 .hist-row .mesa-tag{font-family:'IBM Plex Mono',monospace;font-size:12px;color:var(--text-dim);}
 .hist-row .data{font-size:11.5px;color:var(--text-dim);}
@@ -493,6 +503,7 @@ body{
 </style>
 <style id="pagePrintStyle">@page{size:80mm auto;margin:2mm;}</style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
@@ -589,7 +600,7 @@ body{
     <div class="cardapio-add" id="cardapioAddForm">
       <div class="field-mini">
         <label>Categoria</label>
-        <select id="novoItemCat"></select>
+        <select id="novoItemCat" onchange="sugerirSetorDaCategoria()"></select>
       </div>
       <div class="field-mini" style="flex:1;min-width:160px;">
         <label>Nome do item</label>
@@ -597,13 +608,15 @@ body{
       </div>
       <div class="field-mini">
         <label>Preço (R$)</label>
-        <input type="number" id="novoItemPreco" step="0.5" min="0" style="width:90px;">
+        <input type="number" id="novoItemPreco" step="0.01" min="0" style="width:90px;">
       </div>
       <div class="field-mini">
         <label>Setor</label>
         <select id="novoItemSetor">
           <option value="cozinha">Cozinha</option>
           <option value="bar">Bar</option>
+          <option value="pesca">Pesca (não vai p/ cozinha nem bar)</option>
+          <option value="outros">Outros (não vai p/ cozinha nem bar)</option>
         </select>
       </div>
       <button class="btn btn-primary" style="flex:0 0 auto;" onclick="adicionarItemCardapio()">Adicionar</button>
@@ -648,7 +661,7 @@ body{
       <span style="display:flex;gap:8px;align-items:center;">
         <select id="relatorioDimensao" onchange="renderRelatorioVendas()" style="background:var(--panel-2);border:1px solid var(--line);color:var(--text);padding:6px 8px;border-radius:6px;font-size:12px;">
           <option value="categoria">Por categoria do cardápio</option>
-          <option value="setor">Por setor (Cozinha/Bar)</option>
+          <option value="setor">Por setor (Cozinha/Bar/Pesca/Outros)</option>
           <option value="local">Por tipo de local (Mesa/Deck/Quiosque/Chalé)</option>
           <option value="pagamento">Por forma de pagamento (Pix/Dinheiro/Cartão)</option>
           <option value="item">Detalhado (item por item)</option>
@@ -669,7 +682,10 @@ body{
 
     <div class="ticket-section-title" style="color:var(--text-dim);" id="lblComissaoPeriodo">Comissão por garçom (hoje)</div>
     <div class="hist-summary" id="comissaoGarcons" style="margin-bottom:20px;"></div>
-    <div id="historicoList"></div>
+    <div class="hist-cols">
+      <div><div class="col-tit" id="titHistNormais">Comandas</div><div id="historicoList"></div></div>
+      <div><div class="col-tit" id="titHistAvista">Vendas à vista</div><div id="historicoAvistaList"></div></div>
+    </div>
 
     <div class="ticket-section-title" style="color:var(--text-dim);margin-top:26px;" id="lblCancelamentosPeriodo">Cancelamentos (hoje)</div>
     <div id="cancelamentosList"></div>
@@ -725,7 +741,27 @@ const colCancelamentosReg = db.collection('cancelamentosReg');
 // Cada mesa/deck/quiosque/chalé/comanda individual é um documento próprio,
 // assim dois garçons lançando ao mesmo tempo não apagam o pedido um do outro.
 const colUnidades = db.collection('unidades');
+// Contador da numeração diária das comandas (volta para 1 a cada dia).
+const docContadorComanda = db.collection('estado').doc('contadorComanda');
 let baseMesas = {}; // id -> JSON da última versão recebida do servidor
+
+/* ---------------- NUMERAÇÃO DAS COMANDAS (1, 2, 3... a cada dia) ----------------
+   O número é pego do Firebase numa transação, então dois garçons abrindo comandas ao
+   mesmo tempo nunca recebem o mesmo número. Se não houver internet, a comanda abre
+   normalmente, só sem número. */
+async function proximoNumeroComanda(){
+  const hoje = dataLocalISO(new Date().toISOString());
+  const tarefa = db.runTransaction(async tx=>{
+    const snap = await tx.get(docContadorComanda);
+    const d = snap.exists ? snap.data() : {};
+    const n = (d.data === hoje ? (d.n||0) : 0) + 1;
+    tx.set(docContadorComanda, {data:hoje, n});
+    return n;
+  });
+  const limite = new Promise((_,rej)=>setTimeout(()=>rej(new Error('tempo esgotado')), 8000));
+  try{ return await Promise.race([tarefa, limite]); }
+  catch(e){ console.warn('Sem número de comanda:', e); mostrarErroSalvamento('Sem conexão: comanda aberta sem número.'); return null; }
+}
 
 /* ---------------- LOGIN ---------------- */
 const ADMIN_EMAILS = ['adm@fazendaparaiso.com', 'admin@fazendaparaiso.com'];
@@ -809,7 +845,7 @@ function fazerLogout(){
   auth.signOut();
 }
 
-const CATEGORIAS = ['Porções','Guarnições','Bebidas','Pesca','Doces e Sobremesas'];
+const CATEGORIAS = ['Porções','Guarnições','Bebidas','Pesca','Doces e Sobremesas','Outros'];
 const TEMPO_ESPERA_CATEGORIA = { 'Porções':'20 a 40 min', 'Guarnições':'20 a 40 min' };
 function tempoEsperaCategoria(categoria){ return TEMPO_ESPERA_CATEGORIA[categoria] || null; }
 
@@ -1020,7 +1056,7 @@ function rotuloCurto(tipo, numero){
 // nos relatórios e no fechamento de caixa.
 const CORES_TIPO = { mesa:'#4C7CC9', deck:'#2E9E6F', quiosque:'#D9A441', chale:'#C1432E', individual:'#8B5FBF', avista:'#6B6B6B' };
 const CORES_SETOR = { cozinha:'#C1432E', bar:'#4C7CC9' };
-const CORES_CATEGORIA = { 'Porções':'#C1432E', 'Guarnições':'#D9A441', 'Bebidas':'#4C7CC9', 'Pesca':'#2E9E6F', 'Doces e Sobremesas':'#D96C9E' };
+const CORES_CATEGORIA = { 'Porções':'#C1432E', 'Guarnições':'#D9A441', 'Bebidas':'#4C7CC9', 'Pesca':'#2E9E6F', 'Doces e Sobremesas':'#D96C9E', 'Outros':'#7A6F5D' };
 const CORES_PAGAMENTO = { 'Dinheiro':'#2E9E6F', 'Cartão':'#4C7CC9', 'Pix':'#8B5FBF', 'Combinado':'#D9A441' };
 const TIPO_POR_LABEL = { 'Mesa':'mesa', 'Deck':'deck', 'Quiosque':'quiosque', 'Chalé':'chale', 'Comanda':'individual', 'Venda à vista':'avista' };
 
@@ -1036,9 +1072,10 @@ function rotuloUnidade(u){
   return labelTipo(u.tipo) + ' ' + String(u.numero).padStart(2,'0');
 }
 
+const QTD_MESAS = 35; // quantidade de mesas do salão
 function seedMesas(){
   const arr = [];
-  for(let i=1;i<=16;i++) arr.push({id:uid(),tipo:'mesa',numero:i,status:'livre',comanda:null});
+  for(let i=1;i<=QTD_MESAS;i++) arr.push({id:uid(),tipo:'mesa',numero:i,status:'livre',comanda:null});
   for(let i=1;i<=10;i++) arr.push({id:uid(),tipo:'deck',numero:i,status:'livre',comanda:null});
   for(let i=1;i<=3;i++) arr.push({id:uid(),tipo:'quiosque',numero:i,status:'livre',comanda:null});
   for(let i=1;i<=10;i++) arr.push({id:uid(),tipo:'chale',numero:i,status:'livre',comanda:null});
@@ -1114,9 +1151,10 @@ async function carregarEstado(){
   mesas.forEach(m=>{ if(!m.tipo){ m.tipo = 'mesa'; precisaMigrar = true; } });
 
   const numerosMesaExistentes = mesas.filter(m=>m.tipo==='mesa').map(m=>m.numero);
-  for(let i=1;i<=16;i++){
+  for(let i=1;i<=QTD_MESAS;i++){
     if(!numerosMesaExistentes.includes(i)){
-      mesas.push({id:uid(),tipo:'mesa',numero:i,status:'livre',comanda:null});
+      // id fixo: se dois celulares carregarem ao mesmo tempo, não criam a mesma mesa duas vezes
+      mesas.push({id:'mesa-fixa-'+i,tipo:'mesa',numero:i,status:'livre',comanda:null});
       precisaMigrar = true;
     }
   }
@@ -1386,7 +1424,7 @@ function renderMesas(){
     card.innerHTML = `
       <div>
         <div class="mesa-num">${String(mesa.numero).padStart(2,'0')}</div>
-        <div class="mesa-status status-${mesa.status}">${mesa.status === 'livre' ? 'Livre' : mesa.status === 'ocupada' ? 'Ocupada' : 'Aguard. pagto'}</div>
+        <div class="mesa-status status-${mesa.status}">${mesa.status === 'livre' ? 'Livre' : mesa.status === 'ocupada' ? 'Ocupada' : 'Aguard. pagto'}${(mesa.comanda && mesa.comanda.numero) ? ' · Nº ' + mesa.comanda.numero : ''}</div>
       </div>
       <div class="mesa-info">${infoLinha}</div>
     `;
@@ -1467,8 +1505,14 @@ async function confirmarAbrirMesa(mesaId){
   const hospedeInput = document.getElementById('hospedeInput');
   const visitanteInput = document.getElementById('visitanteInput');
   const obsChaleInput = document.getElementById('obsChaleInput');
+  if(window._abrindoMesa) return;
+  window._abrindoMesa = true;
+  let numero = null;
+  try{ numero = await proximoNumeroComanda(); } finally { window._abrindoMesa = false; }
+  if(mesa.status !== 'livre') return; // outra pessoa abriu essa mesa nesse instante
   mesa.status = 'ocupada';
   mesa.comanda = {
+    numero,
     garcom,
     cliente: cliente || null,
     hospede: hospedeInput ? (hospedeInput.value.trim() || null) : null,
@@ -1502,7 +1546,7 @@ function linhasMenuHtml(){
       </div>
       ${it.disponivel ? '<button class="add-btn" tabindex="-1">+</button>' : '<span style="font-size:12px;color:var(--ink-soft)">indisp.</span>'}
     </div>
-  `).join('') || '<div style="padding:16px;font-size:15px;color:var(--ink-soft)">Nenhum item encontrado.</div>';
+  `).join('') || `<div style="padding:16px;font-size:15px;color:var(--ink-soft)">${q ? 'Nenhum item encontrado.' : 'Nenhum item nessa categoria ainda. O administrador cadastra em Cardápio.'}</div>`;
 }
 function filtrarCardapio(v){
   buscaCardapio = v;
@@ -1590,22 +1634,25 @@ function renderTicket(){
   const avisoTempoEsperaHtml = tempoEsperaCat ? `<div style="font-size:12px;color:var(--ink-soft);padding:6px 2px 2px;">⏱ Tempo de espera: ${tempoEsperaCat}</div>` : '';
 
   const itens = mesa.comanda.itens;
-  const itensHtml = itens.length ? itens.map(it=>`
+  const itensHtml = itens.length ? agruparItens(itens).map(g=>{
+    const k = kEnc(g.chave);
+    const st = statusDoGrupo(g);
+    return `
     <div class="item-line">
       <div class="item-qty-ctrl">
-        <button class="qty-btn" onclick="alterarQtd('${it.uid}',-1)">−</button>
-        ${it.qtd}
-        <button class="qty-btn" onclick="alterarQtd('${it.uid}',1)">+</button>
+        <button class="qty-btn" onclick="alterarQtdGrupo('${k}',-1)">−</button>
+        ${g.qtd}
+        <button class="qty-btn" onclick="alterarQtdGrupo('${k}',1)">+</button>
       </div>
       <div class="item-mid">
-        <div class="item-name">${escapeHtml(it.nome)}</div>
-        <input class="item-obs-input" placeholder="observação (ex: sem cebola)" value="${escapeHtml(it.obs||'')}" onchange="alterarObs('${it.uid}', this.value)">
+        <div class="item-name">${escapeHtml(g.nome)}</div>
+        <input class="item-obs-input" placeholder="observação (ex: sem cebola)" value="${escapeHtml(g.obs||'')}" onchange="alterarObsGrupo('${k}', this.value)">
       </div>
-      <span class="item-status st-${it.status}">${labelStatus(it.status)}</span>
-      <div class="item-price">${fmtMoeda(it.preco*it.qtd)}</div>
-      <button class="item-remove" onclick="removerItem('${it.uid}')">×</button>
-    </div>
-  `).join('') : '<div style="padding:10px 0;color:var(--ink-soft);font-size:13px;">Nenhum item adicionado ainda.</div>';
+      <span class="item-status ${st.cls}">${st.txt}</span>
+      <div class="item-price">${fmtMoeda(g.preco*g.qtd)}</div>
+      <button class="item-remove" onclick="removerGrupo('${k}')">×</button>
+    </div>`;
+  }).join('') : '<div style="padding:10px 0;color:var(--ink-soft);font-size:13px;">Nenhum item adicionado ainda.</div>';
 
   const subtotal = itens.reduce((s,i)=>s+i.preco*i.qtd,0);
   const taxaChecked = mesa.comanda.taxa !== false;
@@ -1621,14 +1668,14 @@ function renderTicket(){
     <div class="ticket-head">
       <div>
         <h2>${rotuloUnidade(mesa)}</h2>
-        <div class="meta">${mesa.comanda.cliente ? `Cliente: ${escapeHtml(mesa.comanda.cliente)} · ` : ''}${mesa.comanda.hospede ? `Hóspede: ${escapeHtml(mesa.comanda.hospede)}${mesa.comanda.visitante ? ' · Visitante: '+escapeHtml(mesa.comanda.visitante) : ''} · ` : ''}Garçom: ${escapeHtml(mesa.comanda.garcom)} · aberta ${fmtHora(mesa.comanda.abertaEm)}</div>
+        <div class="meta">${mesa.comanda.numero ? `<strong>Comanda nº ${mesa.comanda.numero}</strong> · ` : ''}${mesa.comanda.cliente ? `Cliente: ${escapeHtml(mesa.comanda.cliente)} · ` : ''}${mesa.comanda.hospede ? `Hóspede: ${escapeHtml(mesa.comanda.hospede)}${mesa.comanda.visitante ? ' · Visitante: '+escapeHtml(mesa.comanda.visitante) : ''} · ` : ''}Garçom: ${escapeHtml(mesa.comanda.garcom)} · aberta ${fmtHora(mesa.comanda.abertaEm)}</div>
       </div>
       <button class="btn-trocar-mesa" onclick="abrirTrocaMesa()">⇄ Trocar mesa</button>
       <button class="ticket-close" onclick="fecharOverlay()">×</button>
     </div>
     <div class="ticket-subtabs">
       <button class="subtab-btn ${abaTicketAtiva==='cardapio'?'active':''}" onclick="mudarAbaTicket('cardapio')">Cardápio</button>
-      <button class="subtab-btn ${abaTicketAtiva==='pedido'?'active':''}" onclick="mudarAbaTicket('pedido')">Pedido (${itens.length})</button>
+      <button class="subtab-btn ${abaTicketAtiva==='pedido'?'active':''}" onclick="mudarAbaTicket('pedido')">Pedido (${agruparItens(itens).length})</button>
     </div>
     <div class="ticket-body" id="painelCardapio" style="display:${abaTicketAtiva==='cardapio'?'block':'none'};">
       <input class="busca-cardapio" type="search" placeholder="🔍 Buscar item (ex: file, coca, picole)" value="${escapeHtml(buscaCardapio)}" oninput="filtrarCardapio(this.value)" autocomplete="off">
@@ -1663,7 +1710,73 @@ function renderTicket(){
   `;
 }
 
-function labelStatus(s){
+/* Junta as linhas iguais (mesmo item, preço e observação) numa linha só, somando as
+   quantidades. Os lançamentos continuam separados por dentro (pra saber o que já foi
+   enviado à cozinha/bar), mas na tela, no recibo e na venda fechada aparece 1 linha. */
+function chaveItem(it){
+  return [semAcentoBusca(it.nome), Number(it.preco).toFixed(2), String(it.obs||'').trim().toLowerCase()].join('|');
+}
+function agruparItens(itens){
+  const mapa = new Map();
+  (itens||[]).forEach(it=>{
+    const k = chaveItem(it);
+    if(!mapa.has(k)) mapa.set(k, {chave:k, nome:it.nome, preco:it.preco, obs:it.obs||'', setor:it.setor||'cozinha', categoria:it.categoria||'', itemId:it.itemId, qtd:0, linhas:[]});
+    const g = mapa.get(k);
+    g.qtd += it.qtd; g.linhas.push(it);
+  });
+  return [...mapa.values()];
+}
+function kEnc(k){ return encodeURIComponent(k).replace(/'/g,'%27'); }
+function statusDoGrupo(g){
+  const pend = g.linhas.filter(l=>l.status==='pendente').reduce((a,l)=>a+l.qtd,0);
+  if(pend>0 && pend<g.qtd) return {cls:'st-pendente', txt:`${pend} a enviar`};
+  const st = [...new Set(g.linhas.map(l=>l.status))];
+  if(st.length===1) return {cls:'st-'+st[0], txt:labelStatus(st[0], g.setor)};
+  return {cls:'st-enviado', txt:'Enviado'};
+}
+async function alterarQtdGrupo(chaveEnc, delta){
+  const chave = decodeURIComponent(chaveEnc);
+  const mesa = mesas.find(m=>m.id===mesaAberta);
+  if(!mesa || !mesa.comanda) return;
+  const linhas = mesa.comanda.itens.filter(i=>chaveItem(i)===chave);
+  if(!linhas.length) return;
+  if(delta > 0){
+    const pend = linhas.find(l=>l.status==='pendente');
+    if(pend) pend.qtd += 1;
+    else {
+      const base = linhas[linhas.length-1];
+      mesa.comanda.itens.push({uid:uid(), itemId:base.itemId, nome:base.nome, preco:base.preco, qtd:1, obs:base.obs||'', status:'pendente', setor:base.setor||'cozinha', categoria:base.categoria||'', impresso:false, enviadoEm:null});
+    }
+  } else {
+    const alvo = linhas.slice().reverse().find(l=>l.status==='pendente') || linhas[linhas.length-1];
+    alvo.qtd -= 1;
+    if(alvo.qtd <= 0) mesa.comanda.itens = mesa.comanda.itens.filter(i=>i.uid!==alvo.uid);
+  }
+  await salvarMesas();
+  renderTicket();
+}
+async function removerGrupo(chaveEnc){
+  const chave = decodeURIComponent(chaveEnc);
+  const mesa = mesas.find(m=>m.id===mesaAberta);
+  if(!mesa || !mesa.comanda) return;
+  const linhas = mesa.comanda.itens.filter(i=>chaveItem(i)===chave);
+  if(linhas.some(l=>l.status!=='pendente') && !confirm('Parte desse item já foi enviada para a cozinha/bar. Remover tudo mesmo assim?')) return;
+  mesa.comanda.itens = mesa.comanda.itens.filter(i=>chaveItem(i)!==chave);
+  await salvarMesas();
+  renderTicket();
+}
+async function alterarObsGrupo(chaveEnc, valor){
+  const chave = decodeURIComponent(chaveEnc);
+  const mesa = mesas.find(m=>m.id===mesaAberta);
+  if(!mesa || !mesa.comanda) return;
+  mesa.comanda.itens.forEach(i=>{ if(chaveItem(i)===chave) i.obs = valor; });
+  await salvarMesas();
+  renderTicket();
+}
+
+function labelStatus(s, setor){
+  if((setor==='pesca' || setor==='outros') && s==='enviado') return 'Lançado';
+  if(setor==='bar' && s==='enviado') return 'No bar';
   return {pendente:'A enviar',enviado:'Na cozinha',pronto:'Pronto',entregue:'Entregue'}[s] || s;
 }
 function escapeHtml(str){
@@ -1882,16 +1995,18 @@ function abrirFechamentoAvista(){
     </div>
     <div class="ticket-actions">
       <button class="btn btn-ghost" onclick="renderVendaAvista()">Voltar</button>
-      <button class="btn btn-close" id="btnConfirmarPagamento" onclick="confirmarVendaAvista(${subtotal},${taxaValor},${total})">Confirmar e imprimir</button>
+      <button class="btn btn-print" id="btnConfirmarImprimir" onclick="confirmarVendaAvista(${subtotal},${taxaValor},${total},true)">Fechar e imprimir</button>
+      <button class="btn btn-close" id="btnConfirmarPagamento" onclick="confirmarVendaAvista(${subtotal},${taxaValor},${total},false)">Fechar venda</button>
     </div>
   `;
 }
 
-async function confirmarVendaAvista(subtotal, taxaValor, total){
+async function confirmarVendaAvista(subtotal, taxaValor, total, imprimir){
   if(carrinhoAvista.length === 0) return;
   const venda = {
     id: uid(),
     tipo: 'avista',
+    numeroComanda: await proximoNumeroComanda(),
     mesaNumero: null,
     garcom: 'Balcão',
     cliente: null,
@@ -1907,14 +2022,14 @@ async function confirmarVendaAvista(subtotal, taxaValor, total){
   await salvarVenda(venda);
   formaSelecionada = FORMAS_PAGAMENTO[0];
   pagamentoDetalhado = null;
-  imprimirReciboAvista(venda);
+  if(imprimir) imprimirReciboAvista(venda);
   carrinhoAvista = [];
   fecharOverlay();
   renderizarListaHistorico();
 }
 
 function imprimirReciboAvista(venda){
-  const mesaFake = { tipo:'avista', numero:null, comanda:{ itens:venda.itens, cliente:null, hospede:null, garcom:venda.garcom } };
+  const mesaFake = { tipo:'avista', numero:null, comanda:{ numero:venda.numeroComanda||null, itens:venda.itens, cliente:null, hospede:null, garcom:venda.garcom } };
   if(isAndroid()){
     enviarParaImpressao(montarReciboTexto(mesaFake, venda.subtotal, venda.taxaServico, venda.total, venda.formaPagamento), 'principal', ()=>{
       const printArea = document.getElementById('printArea');
@@ -2010,7 +2125,9 @@ function atualizarRestantePagamento(total){
   });
   const restante = total - soma;
   const el = document.getElementById('restantePagamento');
-  const btn = document.getElementById('btnConfirmarPagamento');
+  const btn1 = document.getElementById('btnConfirmarPagamento');
+  const btn2 = document.getElementById('btnConfirmarImprimir');
+  const btn = { set disabled(v){ if(btn1) btn1.disabled = v; if(btn2) btn2.disabled = v; } };
   if(Math.abs(restante) < 0.01){
     el.textContent = 'Valores batem certinho ✓';
     el.style.color = 'var(--green-dark)';
@@ -2031,12 +2148,13 @@ async function confirmarFechamento(subtotal, taxaValor, total){
   const venda = {
     id: uid(),
     tipo: mesa.tipo,
+    numeroComanda: mesa.comanda.numero || null,
     mesaNumero: mesa.numero,
     garcom: mesa.comanda.garcom,
     cliente: mesa.comanda.cliente || null,
     hospede: mesa.comanda.hospede || null,
     visitante: mesa.comanda.visitante || null,
-    itens: mesa.comanda.itens.map(i=>({nome:i.nome,qtd:i.qtd,preco:i.preco,obs:i.obs||'',setor:i.setor||'cozinha',categoria:i.categoria||''})),
+    itens: agruparItens(mesa.comanda.itens).map(g=>({nome:g.nome,qtd:g.qtd,preco:g.preco,obs:g.obs||'',setor:g.setor||'cozinha',categoria:g.categoria||''})),
     subtotal, taxaServico: taxaValor, total,
     formaPagamento: formaSelecionada,
     pagamentoDetalhado: formaSelecionada==='Combinado' ? pagamentoDetalhado : null,
@@ -2078,7 +2196,7 @@ function verComandaFechada(historicoId){
   document.getElementById('overlay').classList.add('open');
   const nomePrincipal = h.cliente || h.hospede;
   const box = document.getElementById('ticketBox');
-  const linhasItens = h.itens.map(it=>`
+  const linhasItens = agruparItens(h.itens).map(it=>`
     <div class="item-line">
       <div class="item-mid">
         <div class="item-name">${it.qtd}x ${escapeHtml(it.nome)}</div>
@@ -2092,7 +2210,7 @@ function verComandaFechada(historicoId){
     <div class="ticket-head">
       <div>
         <h2>${rotuloCurto(h.tipo, h.mesaNumero)} <span style="font-size:11px;text-transform:none;color:var(--red-dark);font-family:'IBM Plex Mono',monospace;">· fechada</span></h2>
-        <div class="meta">${nomePrincipal ? `${h.cliente?'Cliente':'Hóspede'}: ${escapeHtml(nomePrincipal)} · ` : ''}Garçom: ${escapeHtml(h.garcom||'—')} · ${fmtDataHora(h.fechadaEm)}</div>
+        <div class="meta">${h.numeroComanda ? `<strong>Comanda nº ${h.numeroComanda}</strong> · ` : ''}${nomePrincipal ? `${h.cliente?'Cliente':'Hóspede'}: ${escapeHtml(nomePrincipal)} · ` : ''}Garçom: ${escapeHtml(h.garcom||'—')} · ${fmtDataHora(h.fechadaEm)}</div>
       </div>
       <button class="ticket-close" onclick="fecharOverlay()">×</button>
     </div>
@@ -2111,10 +2229,172 @@ function verComandaFechada(historicoId){
         <div class="total-row" style="font-size:12px;color:var(--ink-soft);"><span>&nbsp;&nbsp;↳ ${metodo}</span><span>${fmtMoeda(h.pagamentoDetalhado[metodo])}</span></div>
       `).join('') : ''}
     </div>
+    ${(h.editado && h.editado.length) ? `<div style="padding:8px 18px 0;font-size:12px;color:var(--text-dim);line-height:1.4;">✎ Editada: ${h.editado.map(e=>`${escapeHtml(e.mudancas.join('; '))} (${fmtDataHora(e.em)}, ${escapeHtml(e.por||'')})`).join(' · ')}</div>` : ''}
     <div class="ticket-actions">
       <button class="btn btn-ghost" onclick="fecharOverlay()">Fechar</button>
+      <button class="btn btn-ghost" onclick="abrirEdicaoComandaFechada('${h.id}')">✎ Editar ${isAdmin ? '' : 'nome'}</button>
+      ${isAdmin ? `<button class="btn btn-close" onclick="abrirCancelamentoFechada('${h.id}')">Cancelar comanda</button>` : ''}
     </div>
   `;
+}
+
+/* ---------------- EDITAR / CANCELAR COMANDA JA FECHADA (so administrador) ----------------
+   Serve para corrigir erro: trocar o nome, trocar a forma de pagamento ou cancelar a
+   venda inteira. Tudo fica registrado (quem mexeu, quando e o que mudou). */
+function abrirEdicaoComandaFechada(id){
+  const h = historico.find(x=>x.id===id);
+  if(!h) return;
+  const nomeAtual = h.cliente || h.hospede || '';
+  formaSelecionada = h.formaPagamento || FORMAS_PAGAMENTO[0];
+  pagamentoDetalhado = null;
+  const formas = [...FORMAS_PAGAMENTO, 'Combinado'];
+  const box = document.getElementById('ticketBox');
+  box.innerHTML = `
+    <div class="ticket-notch"></div>
+    <div class="ticket-head">
+      <div>
+        <h2>Editar comanda fechada</h2>
+        <div class="meta">${h.numeroComanda ? `Comanda nº ${h.numeroComanda} · ` : ''}${rotuloCurto(h.tipo, h.mesaNumero)} · ${fmtMoeda(h.total)} · ${fmtDataHora(h.fechadaEm)}</div>
+      </div>
+      <button class="ticket-close" onclick="verComandaFechada('${h.id}')">×</button>
+    </div>
+    <div class="ticket-body" style="display:block;">
+      <div class="ticket-section-title" style="margin-top:0;">Nome da comanda${h.tipo==='chale' ? ' (hóspede)' : ''}</div>
+      <input type="text" id="editNomeInput" value="${escapeHtml(nomeAtual)}" placeholder="Nome" autocomplete="off"
+        style="width:100%;padding:10px 12px;border-radius:6px;border:1px solid var(--paper-dim);font-family:'Inter',sans-serif;font-size:15px;background:#fff;">
+      ${isAdmin ? `<div class="ticket-section-title">Forma de pagamento</div>
+      <div class="cat-chips" id="pagChips">
+        ${formas.map(f=>`<div class="chip ${f===formaSelecionada?'active':''}" data-forma="${f}" onclick="selecionarForma('${f}', ${h.total})">${f==='Combinado'?'Combinado (dividir)':f}</div>`).join('')}
+      </div>
+      <div id="pagamentoCombinadoBox" style="display:none;margin-top:12px;"></div>` : `<p style="font-size:12.5px;color:var(--text-dim);margin:14px 0 0;">A forma de pagamento só pode ser alterada pelo administrador.</p>`}
+    </div>
+    <div class="ticket-actions">
+      <button class="btn btn-ghost" onclick="verComandaFechada('${h.id}')">Voltar</button>
+      <button class="btn btn-close" id="btnConfirmarPagamento" onclick="salvarEdicaoComandaFechada('${h.id}')" style="background:var(--green);">Salvar alterações</button>
+    </div>
+  `;
+  if(isAdmin && formaSelecionada === 'Combinado'){
+    selecionarForma('Combinado', h.total);
+    const det = h.pagamentoDetalhado || {};
+    document.querySelectorAll('.input-pagamento-combinado').forEach(inp=>{
+      if(det[inp.dataset.forma]) inp.value = det[inp.dataset.forma];
+    });
+    atualizarRestantePagamento(h.total);
+  }
+}
+
+async function salvarEdicaoComandaFechada(id){
+  const h = historico.find(x=>x.id===id);
+  if(!h) return;
+  const nomeNovo = document.getElementById('editNomeInput').value.trim();
+  const nomeAntigo = h.cliente || h.hospede || '';
+  if(h.tipo==='individual' && !nomeNovo){ mostrarErroSalvamento('A comanda individual precisa ter nome.'); return; }
+  const campoNome = h.cliente ? 'cliente' : h.hospede ? 'hospede' : (h.tipo==='chale' ? 'hospede' : 'cliente');
+
+  // quem não é administrador só altera o nome: a forma de pagamento fica como estava
+  const formaNova = isAdmin ? formaSelecionada : h.formaPagamento;
+  const detalheNovo = isAdmin ? (formaNova==='Combinado' ? (pagamentoDetalhado || {}) : null) : (h.pagamentoDetalhado || null);
+  if(isAdmin && formaNova==='Combinado'){
+    const soma = Object.values(detalheNovo).reduce((a,b)=>a+b,0);
+    if(Math.abs(soma - h.total) >= 0.01){ mostrarErroSalvamento('Os valores do pagamento combinado precisam somar o total.'); return; }
+  }
+  const mudancas = [];
+  if(nomeNovo !== nomeAntigo) mudancas.push(`nome: "${nomeAntigo||'sem nome'}" → "${nomeNovo||'sem nome'}"`);
+  const detAntigo = JSON.stringify(h.pagamentoDetalhado || null);
+  const detNovo = JSON.stringify(detalheNovo);
+  if(formaNova !== h.formaPagamento) mudancas.push(`pagamento: ${h.formaPagamento} → ${formaNova}`);
+  else if(detAntigo !== detNovo) mudancas.push('divisão do pagamento combinado');
+  if(mudancas.length === 0){ mostrarErroSalvamento('Nada foi alterado.'); verComandaFechada(id); return; }
+
+  const registro = { em: new Date().toISOString(), por: usuarioLogadoEmail, mudancas };
+  try{
+    await colVendas.doc(id).update({
+      [campoNome]: nomeNovo || null,
+      formaPagamento: formaNova,
+      pagamentoDetalhado: detalheNovo,
+      editado: firebase.firestore.FieldValue.arrayUnion(registro)
+    });
+  }catch(e){
+    console.error('erro ao editar venda', e);
+    mostrarErroSalvamento(e.code==='permission-denied' ? 'Sem permissão para salvar.' : 'Não foi possível salvar a alteração. Verifique a conexão.');
+    return;
+  }
+  h[campoNome] = nomeNovo || null;
+  h.formaPagamento = formaNova;
+  h.pagamentoDetalhado = detalheNovo;
+  h.editado = [...(h.editado||[]), registro];
+  formaSelecionada = FORMAS_PAGAMENTO[0];
+  pagamentoDetalhado = null;
+  mostrarErroSalvamento('Comanda atualizada ✓');
+  renderizarListaHistorico();
+  verComandaFechada(id);
+}
+
+function abrirCancelamentoFechada(id){
+  if(!isAdmin) return;
+  const h = historico.find(x=>x.id===id);
+  if(!h) return;
+  motivoSelecionado = MOTIVOS_CANCELAMENTO[0];
+  const box = document.getElementById('ticketBox');
+  box.innerHTML = `
+    <div class="ticket-notch"></div>
+    <div class="ticket-head">
+      <div>
+        <h2>Cancelar comanda fechada</h2>
+        <div class="meta">${h.numeroComanda ? `Comanda nº ${h.numeroComanda} · ` : ''}${rotuloCurto(h.tipo, h.mesaNumero)} · ${fmtMoeda(h.total)}</div>
+      </div>
+      <button class="ticket-close" onclick="verComandaFechada('${h.id}')">×</button>
+    </div>
+    <div class="abrir-mesa-form">
+      <p style="font-size:13.5px;color:var(--ink-soft);margin:0 0 12px;line-height:1.4;">A venda sai do caixa e dos relatórios (${fmtMoeda(h.total)}) e fica registrada na lista de cancelamentos. A comissão do garçom dessa venda também sai.</p>
+      <label>Motivo do cancelamento</label>
+      <div class="cat-chips" id="motivoChips">
+        ${MOTIVOS_CANCELAMENTO.map((m,i)=>`<div class="chip ${i===0?'active':''}" data-motivo="${m}" onclick="selecionarMotivoCancelamento('${m}')">${m}</div>`).join('')}
+      </div>
+      <label>Detalhe (opcional)</label>
+      <input type="text" id="motivoDetalheInput" placeholder="Ex: lançada na mesa errada">
+      <button class="btn btn-close" style="width:100%;" onclick="confirmarCancelamentoFechada('${h.id}')">Confirmar cancelamento</button>
+      <button class="btn btn-ghost" style="width:100%;margin-top:8px;" onclick="verComandaFechada('${h.id}')">Voltar sem cancelar</button>
+    </div>
+  `;
+}
+
+async function confirmarCancelamentoFechada(id){
+  if(!isAdmin) return;
+  const h = historico.find(x=>x.id===id);
+  if(!h) return;
+  if(!confirm(`Cancelar esta venda de ${fmtMoeda(h.total)}? Ela sai do caixa e não dá para desfazer.`)) return;
+  const detalhe = document.getElementById('motivoDetalheInput').value.trim();
+  const motivoCompleto = detalhe ? `${motivoSelecionado} — ${detalhe}` : motivoSelecionado;
+  const cancel = {
+    id: uid(),
+    tipo: h.tipo,
+    numeroComanda: h.numeroComanda || null,
+    mesaNumero: h.mesaNumero,
+    garcom: h.garcom,
+    cliente: h.cliente || null,
+    hospede: h.hospede || null,
+    itens: h.itens.map(i=>({nome:i.nome,qtd:i.qtd,preco:i.preco,setor:i.setor||'cozinha',categoria:i.categoria||''})),
+    motivo: 'Venda já fechada — ' + motivoCompleto,
+    canceladaEm: new Date().toISOString(),
+    canceladoPor: usuarioLogadoEmail,
+    vendaCancelada: { id:h.id, subtotal:h.subtotal, taxaServico:h.taxaServico||0, total:h.total, formaPagamento:h.formaPagamento, pagamentoDetalhado:h.pagamentoDetalhado||null, fechadaEm:h.fechadaEm }
+  };
+  try{
+    const lote = db.batch();
+    lote.set(colCancelamentosReg.doc(cancel.id), cancel);
+    lote.delete(colVendas.doc(h.id));
+    await lote.commit();
+  }catch(e){
+    console.error('erro ao cancelar venda fechada', e);
+    mostrarErroSalvamento(e.code==='permission-denied' ? 'Sem permissão para cancelar.' : 'Não foi possível cancelar. Verifique a conexão.');
+    return;
+  }
+  historico = historico.filter(x=>x.id!==h.id);
+  cancelamentos.unshift(cancel);
+  fecharOverlay();
+  mostrarErroSalvamento('Comanda cancelada ✓');
+  renderizarListaHistorico();
 }
 
 function abrirCancelamento(mesaId){
@@ -2160,6 +2440,7 @@ async function confirmarCancelamento(mesaId){
   const cancel = {
     id: uid(),
     tipo: mesa.tipo,
+    numeroComanda: mesa.comanda.numero || null,
     mesaNumero: mesa.numero,
     garcom: mesa.comanda.garcom,
     itens: mesa.comanda.itens.map(i=>({nome:i.nome,qtd:i.qtd,preco:i.preco,setor:i.setor||'cozinha',categoria:i.categoria||''})),
@@ -2218,7 +2499,7 @@ function renderPainelSetor(setor, gridId, badgeId){
       `;}).join('');
       return `
         <div class="cozinha-card">
-          <h4>${rotuloUnidade(mesa)}${(mesa.comanda.cliente||mesa.comanda.hospede)?' · '+escapeHtml(mesa.comanda.cliente||mesa.comanda.hospede):''}</h4>
+          <h4>${rotuloUnidade(mesa)}${mesa.comanda.numero ? ' · Nº ' + mesa.comanda.numero : ''}${(mesa.comanda.cliente||mesa.comanda.hospede)?' · '+escapeHtml(mesa.comanda.cliente||mesa.comanda.hospede):''}</h4>
           ${linhas}
         </div>
       `;
@@ -2242,8 +2523,8 @@ function renderCardapio(){
     const rows = itens.map(it=> isAdmin ? `
       <div class="cardapio-item">
         <span class="nome">${escapeHtml(it.nome)}</span>
-        <input type="number" step="0.5" min="0" value="${it.preco}" onchange="alterarPreco('${it.id}', this.value)">
-        <button class="toggle-disp ${it.setor==='bar'?'toggle-bar':'toggle-cozinha'}" onclick="toggleSetor('${it.id}')" title="Clique para trocar">${it.setor==='bar'?'Bar':'Cozinha'}</button>
+        <span class="preco-edit"><span class="rs">R$</span><input type="number" step="0.01" min="0" inputmode="decimal" value="${it.preco}" onchange="alterarPreco('${it.id}', this.value)" onkeydown="if(event.key==='Enter'){this.blur();}"><button class="mini-salvar" onclick="salvarPrecoDaLinha('${it.id}', this)">Salvar</button></span>
+        <button class="toggle-disp ${classeSetor(it.setor)}" onclick="toggleSetor('${it.id}')" title="Clique para trocar (Cozinha → Bar → Pesca → Outros)">${rotuloSetor(it.setor)}</button>
         <button class="toggle-disp ${it.disponivel?'toggle-on':'toggle-off'}" onclick="toggleDisponivel('${it.id}')">${it.disponivel?'Disponível':'Indisponível'}</button>
         <button class="mini-del" onclick="removerItemCardapio('${it.id}')" title="Remover">×</button>
       </div>
@@ -2251,7 +2532,7 @@ function renderCardapio(){
       <div class="cardapio-item">
         <span class="nome">${escapeHtml(it.nome)}</span>
         <span style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:var(--text-dim);">${fmtMoeda(it.preco)}</span>
-        <span class="toggle-disp ${it.setor==='bar'?'toggle-bar':'toggle-cozinha'}" style="cursor:default;">${it.setor==='bar'?'Bar':'Cozinha'}</span>
+        <span class="toggle-disp ${classeSetor(it.setor)}" style="cursor:default;">${rotuloSetor(it.setor)}</span>
         <span class="toggle-disp ${it.disponivel?'toggle-on':'toggle-off'}" style="cursor:default;">${it.disponivel?'Disponível':'Indisponível'}</span>
       </div>
     `).join('') || '<div style="color:var(--text-dim);font-size:13px;padding:6px 0;">Nenhum item nesta categoria.</div>';
@@ -2274,13 +2555,26 @@ async function adicionarItemCardapio(){
   renderCardapio();
 }
 
+function rotuloSetor(s){ return s==='bar' ? 'Bar' : s==='pesca' ? 'Pesca' : s==='outros' ? 'Outros' : 'Cozinha'; }
+function classeSetor(s){ return s==='bar' ? 'toggle-bar' : s==='pesca' ? 'toggle-pesca' : s==='outros' ? 'toggle-outros' : 'toggle-cozinha'; }
+function sugerirSetorDaCategoria(){
+  const cat = document.getElementById('novoItemCat').value;
+  document.getElementById('novoItemSetor').value = cat==='Pesca' ? 'pesca' : cat==='Outros' ? 'outros' : cat==='Bebidas' ? 'bar' : 'cozinha';
+}
 async function alterarPreco(itemId, valor){
   if(!isAdmin) return;
   const item = cardapio.find(c=>c.id===itemId);
-  const p = parseFloat(valor);
-  if(isNaN(p) || p < 0) return;
+  const p = parseFloat(String(valor).replace(',', '.'));
+  if(!item || isNaN(p) || p < 0){ mostrarErroSalvamento('Preço inválido.'); return; }
+  if(item.preco === p) return;
+  const antigo = item.preco;
   item.preco = p;
   await salvarCardapio();
+  mostrarErroSalvamento(`Preço salvo ✓  ${item.nome}: ${fmtMoeda(antigo)} → ${fmtMoeda(p)}`);
+}
+async function salvarPrecoDaLinha(itemId, btn){
+  const input = btn.parentElement.querySelector('input');
+  await alterarPreco(itemId, input.value);
 }
 
 async function toggleDisponivel(itemId){
@@ -2294,7 +2588,7 @@ async function toggleDisponivel(itemId){
 async function toggleSetor(itemId){
   if(!isAdmin) return;
   const item = cardapio.find(c=>c.id===itemId);
-  item.setor = item.setor==='bar' ? 'cozinha' : 'bar';
+  item.setor = item.setor==='bar' ? 'pesca' : item.setor==='pesca' ? 'outros' : item.setor==='outros' ? 'cozinha' : 'bar';
   await salvarCardapio();
   renderCardapio();
 }
@@ -2675,7 +2969,7 @@ function linhasItensVendidosFiltradas(){
       (v.itens||[]).forEach(it=>{
         const preco = Number(it.preco)||0;
         const k = it.nome + '|' + preco.toFixed(2);
-        if(!mapa[k]) mapa[k] = {dataISO:dataLocalISO(v.fechadaEm), comanda:nomeComandaVenda(v), categoria:categoriaDoItemVendido(it), nome:it.nome, preco, qtd:0, total:0};
+        if(!mapa[k]) mapa[k] = {dataISO:dataLocalISO(v.fechadaEm), numero:v.numeroComanda||'', comanda:nomeComandaVenda(v), categoria:categoriaDoItemVendido(it), nome:it.nome, preco, qtd:0, total:0};
         mapa[k].qtd += it.qtd; mapa[k].total += preco*it.qtd;
       });
       Object.values(mapa).forEach(r=>linhas.push(r));
@@ -2744,7 +3038,8 @@ function renderItensVendidos(){
     <div class="iv-opcoes">
       <label class="iv-check"><input type="checkbox" ${ivPorDia?'checked':''} onchange="ivSetPorDia(this.checked)"> Separar dia a dia</label>
       <button class="iv-btn destaque" onclick="copiarItensVendidos()">📋 Copiar para colar no Excel</button>
-      <button class="iv-btn" onclick="baixarItensVendidosXlsx()">⬇ Baixar planilha (Excel .xlsx)</button>
+      <button class="iv-btn destaque" onclick="baixarPlanilhaPorCliente()">📊 Planilha por cliente (Excel)</button>
+      <button class="iv-btn" onclick="baixarItensVendidosXlsx()">⬇ Planilha simples (para filtrar)</button>
     </div>
     <div class="iv-tabela">${tabela}</div>
     <div class="iv-nota">Caixa · ${escapeHtml(window.rotuloAtualRelatorio || '')}. Valores dos itens, sem os 10% do garçom. Se um item foi vendido por preços diferentes, aparece uma linha para cada preço.</div>
@@ -2756,8 +3051,8 @@ function renderItensVendidos(){
 function matrizItensVendidos(){
   const rows = linhasItensVendidosFiltradas();
   const num = n => Number(n).toFixed(2).replace('.', ',');
-  const cab = ['Data', 'Comanda', 'Categoria', 'Item', 'Quantidade', 'Valor unitário (R$)', 'Total (R$)'];
-  const corpo = rows.map(r=>[dataBR(r.dataISO), r.comanda, r.categoria, r.nome, String(r.qtd), num(r.preco), num(r.total)]);
+  const cab = ['Data', 'Nº comanda', 'Comanda', 'Categoria', 'Item', 'Quantidade', 'Valor unitário (R$)', 'Total (R$)'];
+  const corpo = rows.map(r=>[dataBR(r.dataISO), String(r.numero), r.comanda, r.categoria, r.nome, String(r.qtd), num(r.preco), num(r.total)]);
   return [cab, ...corpo];
 }
 
@@ -2777,16 +3072,258 @@ async function copiarItensVendidos(){
   mostrarErroSalvamento('Copiado! Abra o Excel e cole (Ctrl+V) na célula A1. ✓');
 }
 
+/* ---------------- PLANILHA ORGANIZADA POR CLIENTE (Excel com 2 abas) ----------------
+   Aba 1 "Resumo por Cliente": uma linha por comanda, com subtotal, 10% do garçom e total.
+   Aba 2 "Vendas Detalhadas": um bloco por comanda com todos os itens e os totais.
+   Usa fórmulas (soma, 10%) para o Excel recalcular se você mudar algo. A coluna
+   "10% Garçom?" (Sim/Não) pode ser editada no Excel que os totais se ajustam. */
+function construirPlanilhaPorCliente(ExcelJS, vendas){
+  const FMT_MOEDA = '"R$ "#,##0.00;"(R$ "#,##0.00\\);\\-';
+  const FMT_QTD = '#,##0;\\(#,##0\\);\\-';
+  const AZUL = 'FF1F4E78', AZUL2 = 'FF2B6CB0', TINTA = 'FF102A43', BORDA = 'FFCBD5E1';
+  const B = (cor, topo, baixo) => ({
+    top:{style:topo||'thin', color:{argb:cor||BORDA}}, bottom:{style:baixo||'thin', color:{argb:cor||BORDA}},
+    left:{style:'thin', color:{argb:BORDA}}, right:{style:'thin', color:{argb:BORDA}}
+  });
+  const pintar = (cel, o) => {
+    cel.font = {name:'Arial', size:o.sz||10, bold:!!o.b, color:{argb:o.cor||'FF000000'}};
+    if(o.fundo) cel.fill = {type:'pattern', pattern:'solid', fgColor:{argb:o.fundo}};
+    cel.alignment = {horizontal:o.h||'left', vertical:'center'};
+    cel.border = o.borda || B();
+    if(o.fmt) cel.numFmt = o.fmt;
+  };
+  const dataMeioDia = iso => { const [y,m,d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m-1, d, 12)); };
+  const dBR = iso => iso.split('-').reverse().join('/');
+
+  // ----- 1) agrupa as vendas em "blocos" (um por comanda; vendas à vista juntas) -----
+  const ordenadas = [...vendas].sort((a,b)=>String(a.fechadaEm).localeCompare(String(b.fechadaEm)));
+  const blocos = [];
+  const avista = {sem:[], com:[]};
+  ordenadas.forEach(v=>{
+    const taxa = (v.taxaServico||0) > 0.005;
+    if(v.tipo === 'avista'){ (taxa ? avista.com : avista.sem).push(v); return; }
+    blocos.push({vendas:[v], taxa, avista:false,
+      local: rotuloUnidade({tipo:v.tipo, numero:v.mesaNumero}),
+      cliente: v.cliente || v.hospede || '', numero: v.numeroComanda || null});
+  });
+  if(avista.sem.length) blocos.push({vendas:avista.sem, taxa:false, avista:true, local:'Venda à vista', cliente:'Venda à vista', numero:null});
+  if(avista.com.length) blocos.push({vendas:avista.com, taxa:true, avista:true, local:'Venda à vista', cliente:'Venda à vista (com 10%)', numero:null});
+
+  const contaNome = {};
+  blocos.forEach(b=>{ if(b.cliente && !b.avista){ const k=b.cliente.toLowerCase(); contaNome[k]=(contaNome[k]||0)+1; } });
+  blocos.forEach(b=>{
+    const repetido = b.cliente && !b.avista && contaNome[b.cliente.toLowerCase()] > 1;
+    b.clienteExib = b.cliente ? (repetido ? `${b.cliente} (${b.local})` : b.cliente) : b.local;
+    b.comanda = b.avista ? b.cliente : (b.cliente ? `${b.local} - ${b.cliente}` : b.local);
+    b.itens = [];
+    b.vendas.forEach(v=>{
+      const iso = dataLocalISO(v.fechadaEm);
+      agruparItens(v.itens).forEach(it=>b.itens.push({iso, categoria:it.categoria||'Sem categoria', nome:it.nome, qtd:it.qtd, preco:Number(it.preco)||0}));
+    });
+    b.qtd = b.itens.reduce((s,i)=>s+i.qtd,0);
+    b.sub = b.itens.reduce((s,i)=>s+i.qtd*i.preco,0);
+    b.taxaVal = b.taxa ? b.sub*0.10 : 0;
+  });
+
+  const datas = ordenadas.map(v=>dataLocalISO(v.fechadaEm)).sort();
+  const rotuloDatas = datas[0]===datas[datas.length-1] ? dBR(datas[0]) : dBR(datas[0]) + ' a ' + dBR(datas[datas.length-1]);
+
+  const wb = new ExcelJS.Workbook();
+  const wsR = wb.addWorksheet('Resumo por Cliente');
+  const wsD = wb.addWorksheet('Vendas Detalhadas');
+  wsR.pageSetup = {orientation:'landscape', fitToPage:true, fitToWidth:1, fitToHeight:0};
+  wsD.pageSetup = {orientation:'landscape', fitToPage:true, fitToWidth:1, fitToHeight:0};
+  wsR.columns = [{width:28},{width:22},{width:14},{width:22},{width:14},{width:18},{width:18}];
+  wsD.columns = [{width:13},{width:16},{width:22},{width:22},{width:32},{width:9},{width:19},{width:16}];
+
+  // ----- 2) aba "Vendas Detalhadas" -----
+  wsD.mergeCells('A1:H1');
+  pintar(wsD.getCell('A1'), {b:true, sz:14, cor:'FFFFFFFF', fundo:AZUL, borda:{}});
+  wsD.getCell('A1').value = `VENDAS DETALHADAS POR CLIENTE (COM 10% DO GARÇOM) — ${rotuloDatas}`;
+  wsD.getRow(1).height = 30; wsD.getRow(2).height = 9.75;
+
+  let r = 3;
+  const primeiraLinhaBlocos = r;
+  blocos.forEach((b, bi)=>{
+    const rowResumo = 5 + bi;
+    // cabeçalho do bloco
+    const nomeTopo = b.avista ? b.cliente.toUpperCase() : (b.cliente ? `${b.cliente.toUpperCase()}  (${b.local})` : b.local.toUpperCase());
+    const partes = [nomeTopo];
+    if(b.numero) partes.push(`Comanda nº ${b.numero}`);
+    partes.push(b.taxa ? 'Com 10% do garçom' : 'Isento de 10% do garçom');
+    wsD.mergeCells(`A${r}:H${r}`);
+    const cab = wsD.getCell(`A${r}`);
+    cab.value = partes.join('  —  ');
+    if(b.avista) pintar(cab, {b:true, sz:11, cor:'FF6B4400', fundo:'FFF6E0B5', borda:{top:{style:'thin',color:{argb:'FFE2C275'}}, bottom:{style:'thin',color:{argb:'FFE2C275'}}}});
+    else pintar(cab, {b:true, sz:11, cor:'FFFFFFFF', fundo:AZUL2});
+    wsD.getRow(r).height = 24; r++;
+    // títulos das colunas
+    ['Data','Mesa / Local','Cliente','Categoria','Item','Qtd.','Valor Unitário (R$)','Total (R$)'].forEach((t,i)=>{
+      const c = wsD.getCell(r, i+1); c.value = t;
+      pintar(c, {b:true, cor:TINTA, fundo:'FFEDF2F7', h:'center', borda:B(BORDA,'thin','medium')});
+    });
+    wsD.getRow(r).height = 21.75; r++;
+    // itens
+    const ini = r;
+    b.itens.forEach((it, ii)=>{
+      const f = ii%2===0 ? 'FFFFFFFF' : 'FFF8FAFC';
+      const vals = [dataMeioDia(it.iso), b.local, b.cliente || b.local, it.categoria, it.nome, it.qtd, it.preco, {formula:`F${r}*G${r}`, result:it.qtd*it.preco}];
+      const est = [{h:'center',fmt:'dd/mm/yyyy'},{},{},{},{},{h:'center',fmt:FMT_QTD},{h:'right',fmt:FMT_MOEDA},{h:'right',fmt:FMT_MOEDA}];
+      vals.forEach((v,i)=>{ const c = wsD.getCell(r, i+1); c.value = v; pintar(c, {fundo:f, ...est[i]}); });
+      wsD.getRow(r).height = 19.5; r++;
+    });
+    const fim = r - 1;
+    // subtotal / taxa / total
+    const curto = b.clienteExib;
+    const linhasTot = [
+      {rot:`Subtotal Consumo — ${curto}`, f:{formula:`SUM(F${ini}:F${fim})`, result:b.qtd}, h:{formula:`SUM(H${ini}:H${fim})`, result:b.sub}, tipo:'normal'},
+      {rot:`Taxa Garçom (${b.taxa?'10%':'Isento'}) — ${curto}`, f:null, h:{formula:`IF('Resumo por Cliente'!E${rowResumo}="Sim",H${r}*'Resumo por Cliente'!$B$2,0)`, result:b.taxaVal}, tipo:'normal'},
+      {rot:`Total Final (${b.taxa?'com':'sem'} 10%) — ${curto}`, f:{formula:`F${r}`, result:b.qtd}, h:{formula:`H${r}+H${r+1}`, result:b.sub+b.taxaVal}, tipo:'total'}
+    ];
+    b.rSub = r;
+    linhasTot.forEach(l=>{
+      wsD.mergeCells(`A${r}:E${r}`);
+      const total = l.tipo==='total';
+      const base = total ? {b:true, cor:TINTA, fundo:'FFD9E2EC', borda:B(AZUL,'thin','medium')} : {cor:'FF334E68', fundo:'FFF0F4F8'};
+      const a = wsD.getCell(`A${r}`); a.value = l.rot; pintar(a, {...base, h:'right'});
+      for(let c=2;c<=5;c++) pintar(wsD.getCell(r,c), {...base, h:'right'});
+      const cf = wsD.getCell(`F${r}`); if(l.f) cf.value = l.f; pintar(cf, {...base, h:'center', fmt:FMT_QTD});
+      pintar(wsD.getCell(`G${r}`), {...base, h:'right'});
+      const ch = wsD.getCell(`H${r}`); ch.value = l.h; pintar(ch, {...base, h:'right', fmt:FMT_MOEDA});
+      wsD.getRow(r).height = total ? 22.5 : 19.5; r++;
+    });
+    wsD.getRow(r).height = 13.5; r++; // linha em branco entre blocos
+  });
+  const ultimaLinhaBlocos = r - 2;
+  // totais gerais
+  const rg = r;
+  const rng = col => `${col}$${primeiraLinhaBlocos}:${col}$${ultimaLinhaBlocos}`;
+  const somaPorRotulo = (rotulo, col) => `SUMIF($A$${primeiraLinhaBlocos}:$A$${ultimaLinhaBlocos},"${rotulo}*",${rng(col)})`;
+  const totQtd = blocos.reduce((s,b)=>s+b.qtd,0), totSub = blocos.reduce((s,b)=>s+b.sub,0), totTaxa = blocos.reduce((s,b)=>s+b.taxaVal,0);
+  const geral = [
+    {rot:'SUBTOTAL CONSUMO — TODAS AS COMANDAS', f:{formula:somaPorRotulo('Subtotal Consumo','F'), result:totQtd}, h:{formula:somaPorRotulo('Subtotal Consumo','H'), result:totSub}, escuro:false},
+    {rot:'TOTAL 10% DO GARÇOM', f:null, h:{formula:somaPorRotulo('Taxa Garçom','H'), result:totTaxa}, escuro:false},
+    {rot:'TOTAL GERAL COM 10% — TODAS AS COMANDAS', f:{formula:somaPorRotulo('Subtotal Consumo','F'), result:totQtd}, h:{formula:somaPorRotulo('Total Final','H'), result:totSub+totTaxa}, escuro:true}
+  ];
+  geral.forEach(l=>{
+    wsD.mergeCells(`A${r}:E${r}`);
+    const base = l.escuro ? {b:true, sz:11, cor:'FFFFFFFF', fundo:AZUL, borda:B(AZUL,'medium','double')} : {b:true, cor:TINTA, fundo:'FFEDF2F7'};
+    const a = wsD.getCell(`A${r}`); a.value = l.rot; pintar(a, {...base, h:'right'});
+    for(let c=2;c<=5;c++) pintar(wsD.getCell(r,c), {...base, h:'right'});
+    const cf = wsD.getCell(`F${r}`); if(l.f) cf.value = l.f; pintar(cf, {...base, h:'center', fmt:FMT_QTD});
+    pintar(wsD.getCell(`G${r}`), {...base, h:'right'});
+    const ch = wsD.getCell(`H${r}`); ch.value = l.h; pintar(ch, {...base, h:'right', fmt:FMT_MOEDA});
+    wsD.getRow(r).height = l.escuro ? 25.5 : 21.75; r++;
+  });
+
+  // ----- 3) aba "Resumo por Cliente" -----
+  const isentos = blocos.filter(b=>!b.taxa).map(b=>b.comanda);
+  const obs = isentos.length === 0 ? 'Observação: 10% aplicado a todas as comandas.'
+    : isentos.length === blocos.length ? 'Observação: nenhuma comanda com 10% do garçom.'
+    : `Observação: 10% aplicado a todas as comandas, exceto ${isentos.length>1 ? isentos.slice(0,-1).join(', ') + ' e ' + isentos[isentos.length-1] : isentos[0]}.`;
+  wsR.mergeCells('A1:G1');
+  pintar(wsR.getCell('A1'), {b:true, sz:14, cor:'FFFFFFFF', fundo:AZUL, borda:{}});
+  wsR.getCell('A1').value = `RESUMO DE VENDAS POR CLIENTE — ${rotuloDatas}`;
+  wsR.getRow(1).height = 30;
+  const a2 = wsR.getCell('A2'); a2.value = 'Taxa de serviço (garçom):'; pintar(a2, {b:true, cor:TINTA, fundo:'FFEDF2F7'});
+  const b2 = wsR.getCell('B2'); b2.value = 0.1; pintar(b2, {b:true, cor:'FF0000FF', fundo:'FFEDF2F7', h:'center', fmt:'0.0%'});
+  wsR.mergeCells('C2:G2');
+  const c2 = wsR.getCell('C2'); c2.value = obs; pintar(c2, {sz:9, cor:'FF486581', fundo:'FFEDF2F7'});
+  for(let c=4;c<=7;c++) pintar(wsR.getCell(2,c), {sz:9, cor:'FF486581', fundo:'FFEDF2F7'});
+  wsR.getRow(2).height = 21.75; wsR.getRow(3).height = 9.75;
+  ['Comanda','Cliente','Qtd. Itens','Subtotal Consumo (R$)','10% Garçom?','Taxa Garçom (R$)','Total Final (R$)'].forEach((t,i)=>{
+    const c = wsR.getCell(4, i+1); c.value = t; pintar(c, {b:true, cor:'FFFFFFFF', fundo:AZUL, h:'center'});
+  });
+  wsR.getRow(4).height = 25.5;
+  blocos.forEach((b, bi)=>{
+    const rr = 5 + bi;
+    const fundo = !b.taxa ? 'FFFFF8E7' : (bi%2===0 ? 'FFFFFFFF' : 'FFF8FAFC');
+    const taxa = b.taxaVal, tot = b.sub + taxa;
+    const cel = (col, v, o) => { const c = wsR.getCell(rr, col); c.value = v; pintar(c, {fundo, ...o}); };
+    cel(1, b.comanda, {});
+    cel(2, b.clienteExib, {});
+    cel(3, {formula:`'Vendas Detalhadas'!F${b.rSub}`, result:b.qtd}, {h:'center', cor:'FF006400', fmt:FMT_QTD});
+    cel(4, {formula:`'Vendas Detalhadas'!H${b.rSub}`, result:b.sub}, {h:'right', cor:'FF006400', fmt:FMT_MOEDA});
+    cel(5, b.taxa ? 'Sim' : 'Não', {b:true, cor:'FF0000FF', h:'center'});
+    cel(6, {formula:`IF(E${rr}="Sim",D${rr}*$B$2,0)`, result:taxa}, {h:'right', fmt:FMT_MOEDA});
+    cel(7, {formula:`D${rr}+F${rr}`, result:tot}, {h:'right', fmt:FMT_MOEDA});
+    wsR.getRow(rr).height = 21;
+  });
+  const ult = 4 + blocos.length, rt = ult + 1;
+  const tBase = {b:true, sz:11, cor:TINTA, fundo:'FFD9E2EC', borda:B(AZUL,'medium','double')};
+  const tcel = (col, v, o) => { const c = wsR.getCell(rt, col); if(v!==undefined && v!==null) c.value = v; pintar(c, {...tBase, ...o}); };
+  tcel(1, 'TOTAL GERAL', {});
+  tcel(2, {formula:`COUNTA(A5:A${ult})&" lançamentos"`, result:`${blocos.length} lançamentos`}, {});
+  tcel(3, {formula:`SUM(C5:C${ult})`, result:totQtd}, {h:'center', fmt:FMT_QTD});
+  tcel(4, {formula:`SUM(D5:D${ult})`, result:totSub}, {h:'right', fmt:FMT_MOEDA});
+  tcel(5, null, {});
+  tcel(6, {formula:`SUM(F5:F${ult})`, result:totTaxa}, {h:'right', fmt:FMT_MOEDA});
+  tcel(7, {formula:`SUM(G5:G${ult})`, result:totSub+totTaxa}, {h:'right', fmt:FMT_MOEDA});
+  wsR.getRow(rt).height = 24; wsR.getRow(rt+1).height = 12;
+  // resumo do fechamento
+  let rf = rt + 2;
+  wsR.mergeCells(`A${rf}:C${rf}`);
+  const hf = wsR.getCell(`A${rf}`); hf.value = 'RESUMO DO FECHAMENTO'; pintar(hf, {b:true, cor:'FFFFFFFF', fundo:AZUL2});
+  pintar(wsR.getCell(`B${rf}`), {b:true, cor:'FFFFFFFF', fundo:AZUL2}); pintar(wsR.getCell(`C${rf}`), {b:true, cor:'FFFFFFFF', fundo:AZUL2});
+  wsR.getRow(rf).height = 22.5; rf++;
+  const baseCom = blocos.filter(b=>b.taxa).reduce((s,b)=>s+b.sub,0), baseSem = blocos.filter(b=>!b.taxa).reduce((s,b)=>s+b.sub,0);
+  const nomesIsentos = isentos.length ? isentos.join(' + ') : 'nenhuma';
+  const linhasF = [
+    ['Total Consumo (sem 10%)', {formula:`D${rt}`, result:totSub}],
+    ['Base com 10% (comandas tributadas)', {formula:`SUMIF(E5:E${ult},"Sim",D5:D${ult})`, result:baseCom}],
+    [`Base sem 10% (${nomesIsentos})`, {formula:`SUMIF(E5:E${ult},"Não",D5:D${ult})`, result:baseSem}],
+    ['Total 10% Garçom', {formula:`F${rt}`, result:totTaxa}]
+  ];
+  linhasF.forEach(([rot, val], i)=>{
+    const fundo = i%2===0 ? 'FFFFFFFF' : 'FFF8FAFC';
+    wsR.mergeCells(`A${rf}:B${rf}`);
+    const a = wsR.getCell(`A${rf}`); a.value = rot; pintar(a, {fundo});
+    pintar(wsR.getCell(`B${rf}`), {fundo});
+    const c = wsR.getCell(`C${rf}`); c.value = val; pintar(c, {fundo, h:'right', fmt:FMT_MOEDA});
+    wsR.getRow(rf).height = 19.5; rf++;
+  });
+  wsR.mergeCells(`A${rf}:B${rf}`);
+  const ag = wsR.getCell(`A${rf}`); ag.value = 'TOTAL GERAL A RECEBER'; pintar(ag, {...tBase, h:'left'});
+  pintar(wsR.getCell(`B${rf}`), {...tBase});
+  const cg = wsR.getCell(`C${rf}`); cg.value = {formula:`G${rt}`, result:totSub+totTaxa}; pintar(cg, {...tBase, h:'right', fmt:FMT_MOEDA});
+  wsR.getRow(rf).height = 21.75;
+  return wb;
+}
+
+async function baixarPlanilhaPorCliente(){
+  const vendas = window.periodoAtualRelatorio || [];
+  if(vendas.length === 0){ mostrarErroSalvamento('Não há vendas nesse período para exportar.'); return; }
+  if(typeof ExcelJS === 'undefined'){ mostrarErroSalvamento('A biblioteca do Excel não carregou. Verifique a internet e recarregue a página (Ctrl+Shift+R).'); return; }
+  try{
+    const wb = construirPlanilhaPorCliente(ExcelJS, vendas);
+    const buf = await wb.xlsx.writeBuffer();
+    const datas = vendas.map(v=>dataLocalISO(v.fechadaEm)).sort();
+    const br = iso => iso.split('-').reverse().join('-');
+    const trecho = datas[0]===datas[datas.length-1] ? br(datas[0]) : br(datas[0]) + '-a-' + br(datas[datas.length-1]);
+    const nome = `vendas-organizadas-${trecho}.xlsx`;
+    const blob = new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = nome;
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(()=>URL.revokeObjectURL(url), 3000);
+    mostrarErroSalvamento('Planilha gerada: ' + nome);
+  }catch(e){
+    console.error('erro ao gerar planilha por cliente', e);
+    mostrarErroSalvamento('Não foi possível gerar a planilha. Tente de novo.');
+  }
+}
+
 function baixarItensVendidosXlsx(){
   const rows = linhasItensVendidasFiltradasSafe();
   if(rows.length === 0){ mostrarErroSalvamento('Não há itens para baixar nesse filtro.'); return; }
   if(typeof XLSX === 'undefined'){ baixarItensVendidosCsv(); return; }
-  const cab = ['Data', 'Comanda', 'Categoria', 'Item', 'Quantidade', 'Valor unitário (R$)', 'Total (R$)'];
-  const corpo = rows.map(r=>[new Date(r.dataISO + 'T12:00:00'), r.comanda, r.categoria, r.nome, r.qtd, Number(r.preco.toFixed(2)), Number(r.total.toFixed(2))]);
+  const cab = ['Data', 'Nº comanda', 'Comanda', 'Categoria', 'Item', 'Quantidade', 'Valor unitário (R$)', 'Total (R$)'];
+  const corpo = rows.map(r=>[new Date(r.dataISO + 'T12:00:00'), r.numero === '' ? '' : Number(r.numero), r.comanda, r.categoria, r.nome, r.qtd, Number(r.preco.toFixed(2)), Number(r.total.toFixed(2))]);
   const ws = XLSX.utils.aoa_to_sheet([cab, ...corpo], {cellDates:true});
-  const off = 2;
-  ws['!autofilter'] = {ref: XLSX.utils.encode_range({r:0,c:0},{r:corpo.length,c:6})};
-  ws['!cols'] = [{wch:12}, {wch:26}, {wch:20}, {wch:42}, {wch:12}, {wch:20}, {wch:14}];
+  const off = 3;
+  ws['!autofilter'] = {ref: XLSX.utils.encode_range({r:0,c:0},{r:corpo.length,c:7})};
+  ws['!cols'] = [{wch:12}, {wch:13}, {wch:26}, {wch:20}, {wch:42}, {wch:12}, {wch:20}, {wch:14}];
   for(let i=1;i<=corpo.length;i++){
     [off+3, off+4].forEach(c=>{ const cel = ws[XLSX.utils.encode_cell({r:i,c})]; if(cel) cel.z = '#,##0.00'; });
     const d = ws[XLSX.utils.encode_cell({r:i,c:0})]; if(d) d.z = 'dd/mm/yyyy';
@@ -2845,7 +3382,7 @@ function calcularRelatorioAgrupado(periodo, dimensao){
       (venda.itens||[]).forEach(item=>{
         let chave;
         if(dimensao === 'categoria') chave = item.categoria || 'Sem categoria';
-        else if(dimensao === 'setor') chave = item.setor === 'bar' ? 'Bar' : 'Cozinha';
+        else if(dimensao === 'setor') chave = rotuloSetor(item.setor);
         else chave = item.nome;
         adicionar(chave, item.qtd, item.preco*item.qtd);
       });
@@ -3082,21 +3619,25 @@ function renderizarListaHistorico(){
     <div class="hist-card"><div class="lbl">${escapeHtml(nome)}</div><div class="val">${fmtMoeda(porGarcom[nome])}</div></div>
   `).join('') : '<div style="color:var(--text-dim);font-size:13px;">Nenhuma comanda fechada nesse período.</div>';
 
-  const list = document.getElementById('historicoList');
-  if(periodo.length===0){
-    list.innerHTML = '<div class="empty-msg">Nenhuma comanda fechada nesse período.</div>';
-  } else {
-    list.innerHTML = periodo.slice(0,300).map(h=>`
+  const rowHist = h=>`
       <div class="hist-row" onclick="verComandaFechada('${h.id}')" style="cursor:pointer;">
         <div class="esq">
-          <span class="mesa-tag">${rotuloCurto(h.tipo, h.mesaNumero)} · ${h.itens.reduce((s,i)=>s+i.qtd,0)} item(ns)${h._dividida?' · parte da comanda':''}</span>
+          <span class="mesa-tag">${h.numeroComanda ? 'Nº ' + h.numeroComanda + ' · ' : ''}${rotuloCurto(h.tipo, h.mesaNumero)}${(h.cliente||h.hospede) ? ' · ' + escapeHtml(h.cliente||h.hospede) : ''} · ${h.itens.reduce((s,i)=>s+i.qtd,0)} item(ns)${h._dividida?' · parte da comanda':''}${(h.editado && h.editado.length) ? ' · editada' : ''}</span>
           <span class="data">${fmtDataHora(h.fechadaEm)} · Garçom: ${escapeHtml(h.garcom||'—')} · comissão ${fmtMoeda(h.taxaServico||0)}</span>
         </div>
         <span class="pag-tag">${h.formaPagamento}</span>
         <span class="valor">${fmtMoeda(h.total)}</span>
       </div>
-    `).join('');
-  }
+    `;
+  const normais = periodo.filter(h=>h.tipo!=='avista');
+  const avistas = periodo.filter(h=>h.tipo==='avista');
+  const somaTot = arr => arr.reduce((t,h)=>t+h.total,0);
+  document.getElementById('titHistNormais').textContent = `Comandas (${normais.length}) — ${fmtMoeda(somaTot(normais))}`;
+  document.getElementById('titHistAvista').textContent = `Vendas à vista (${avistas.length}) — ${fmtMoeda(somaTot(avistas))}`;
+  const list = document.getElementById('historicoList');
+  list.innerHTML = normais.length ? normais.slice(0,300).map(rowHist).join('') : '<div class="empty-msg">Nenhuma comanda nesse período.</div>';
+  const listAv = document.getElementById('historicoAvistaList');
+  listAv.innerHTML = avistas.length ? avistas.slice(0,300).map(rowHist).join('') : '<div class="empty-msg">Nenhuma venda à vista nesse período.</div>';
 
   const cancPeriodo = cancelamentos.filter(c=>{
     if(verTudo) return true;
@@ -3113,7 +3654,7 @@ function renderizarListaHistorico(){
     cancList.innerHTML = cancPeriodo.slice(0,200).map(c=>`
       <div class="hist-row">
         <div class="esq">
-          <span class="mesa-tag">${labelTipo(c.tipo)} ${String(c.mesaNumero).padStart(2,'0')} · ${c.itens.reduce((s,i)=>s+i.qtd,0)} item(ns)</span>
+          <span class="mesa-tag">${c.numeroComanda ? 'Nº ' + c.numeroComanda + ' · ' : ''}${rotuloCurto(c.tipo, c.mesaNumero)} · ${c.itens.reduce((s,i)=>s+i.qtd,0)} item(ns)${c.vendaCancelada ? ' · ' + fmtMoeda(c.vendaCancelada.total) : ''}</span>
           <span class="data">${fmtDataHora(c.canceladaEm)} · Garçom: ${escapeHtml(c.garcom||'—')} · Motivo: ${escapeHtml(c.motivo)}</span>
         </div>
         <span class="pag-tag" style="background:rgba(193,67,46,.15);color:var(--red-dark);">Cancelada</span>
@@ -3124,7 +3665,7 @@ function renderizarListaHistorico(){
 
 /* ---------------- IMPRESSAO ---------------- */
 function montarReciboHtml(mesa, subtotal, taxaValor, total, forma){
-  const itens = mesa.comanda.itens;
+  const itens = agruparItens(mesa.comanda.itens);
   const linhasItens = itens.map((it,idx)=>`
     <div class="print-row ${idx%2===0?'print-row-bold':''}">
       <span class="print-item-name">${it.qtd}x ${escapeHtml(it.nome)}</span>
@@ -3136,7 +3677,7 @@ function montarReciboHtml(mesa, subtotal, taxaValor, total, forma){
     <img class="print-logo" src="data:image/jpeg;base64,${LOGO_BASE64}">
     <p class="print-title">Fazenda Paraíso</p>
     <p class="print-sub">${forma ? 'Recibo de consumo' : 'Conferência de consumo (não é recibo fiscal)'}</p>
-    <p class="print-sub">${rotuloUnidade(mesa)}${mesa.comanda.cliente ? ' · Cliente: ' + escapeHtml(mesa.comanda.cliente) : ''}${mesa.comanda.hospede ? ' · Hóspede: ' + escapeHtml(mesa.comanda.hospede) : ''} · Garçom: ${escapeHtml(mesa.comanda.garcom)}</p>
+    <p class="print-sub">${mesa.comanda.numero ? 'Comanda nº ' + mesa.comanda.numero + ' · ' : ''}${rotuloUnidade(mesa)}${mesa.comanda.cliente ? ' · Cliente: ' + escapeHtml(mesa.comanda.cliente) : ''}${mesa.comanda.hospede ? ' · Hóspede: ' + escapeHtml(mesa.comanda.hospede) : ''} · Garçom: ${escapeHtml(mesa.comanda.garcom)}</p>
     <p class="print-sub">${new Date().toLocaleDateString('pt-BR')} ${new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}</p>
     <div class="print-line"></div>
     ${linhasItens}
@@ -3165,7 +3706,7 @@ function montarProducaoSetorHtml(mesa, setor, itensSetor){
   const nomePrincipal = mesa.comanda.cliente || mesa.comanda.hospede;
   return `
     <p class="print-title">${setor==='bar' ? 'BAR' : 'COZINHA'}</p>
-    <p class="print-sub">${rotuloUnidade(mesa)}${nomePrincipal ? ' · ' + escapeHtml(nomePrincipal) : ''} · Garçom: ${escapeHtml(mesa.comanda.garcom)}</p>
+    <p class="print-sub">${mesa.comanda.numero ? 'Comanda nº ' + mesa.comanda.numero + ' · ' : ''}${rotuloUnidade(mesa)}${nomePrincipal ? ' · ' + escapeHtml(nomePrincipal) : ''} · Garçom: ${escapeHtml(mesa.comanda.garcom)}</p>
     <p class="print-sub">${new Date().toLocaleDateString('pt-BR')} ${new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}</p>
     <div class="print-line"></div>
     ${linhasItens || '<div class="print-obs">Nenhum item deste setor.</div>'}
@@ -3192,11 +3733,11 @@ function montarReciboTexto(mesa, subtotal, taxaValor, total, forma){
   t += 'FAZENDA PARAISO\n';
   t += (forma ? 'Recibo de consumo' : 'Conferencia de consumo') + '\n';
   const nomePrincipal = mesa.comanda.cliente || mesa.comanda.hospede;
-  t += rotuloUnidade(mesa) + (nomePrincipal ? ' - ' + nomePrincipal : '') + '\n';
+  t += (mesa.comanda.numero ? 'COMANDA No ' + mesa.comanda.numero + '\n' : '') + rotuloUnidade(mesa) + (nomePrincipal ? ' - ' + nomePrincipal : '') + '\n';
   t += 'Garcom: ' + (mesa.comanda.garcom||'-') + '\n';
   t += new Date().toLocaleDateString('pt-BR') + ' ' + new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}) + '\n';
   t += linha + '\n';
-  mesa.comanda.itens.forEach(it=>{
+  agruparItens(mesa.comanda.itens).forEach(it=>{
     t += linhaTexto(`${it.qtd}x ${it.nome}`, fmtMoeda(it.preco*it.qtd), L) + '\n';
     if(it.obs) t += `  obs: ${it.obs}\n`;
   });
@@ -3217,7 +3758,7 @@ function montarProducaoSetorTexto(mesa, setor, itensSetor){
   const nomePrincipal = mesa.comanda.cliente || mesa.comanda.hospede;
   let t = '';
   t += (setor==='bar' ? 'BAR' : 'COZINHA') + '\n';
-  t += rotuloUnidade(mesa) + (nomePrincipal ? ' - ' + nomePrincipal : '') + '\n';
+  t += (mesa.comanda.numero ? 'COMANDA No ' + mesa.comanda.numero + '\n' : '') + rotuloUnidade(mesa) + (nomePrincipal ? ' - ' + nomePrincipal : '') + '\n';
   t += 'Garcom: ' + (mesa.comanda.garcom||'-') + '\n';
   t += new Date().toLocaleDateString('pt-BR') + ' ' + new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}) + '\n';
   t += linha + '\n';
