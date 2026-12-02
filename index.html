@@ -406,6 +406,8 @@ body{
   background:var(--panel);border:1px solid var(--line-soft);border-radius:8px;padding:12px 16px;
   display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:6px;
 }
+.item-reimprimir{background:var(--panel-2,#efe6d2);border:1px solid var(--line,#c9b99a);border-radius:6px;padding:4px 7px;font-size:14px;cursor:pointer;line-height:1;flex-shrink:0;}
+.item-reimprimir:active{transform:scale(.94);}
 .hist-cols{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start;}
 .hist-cols .col-tit{font-size:12px;text-transform:uppercase;letter-spacing:.5px;color:var(--text-dim);margin-bottom:8px;font-weight:600;}
 @media(max-width:820px){.hist-cols{grid-template-columns:1fr;}}
@@ -1650,6 +1652,7 @@ function renderTicket(){
       </div>
       <span class="item-status ${st.cls}">${st.txt}</span>
       <div class="item-price">${fmtMoeda(g.preco*g.qtd)}</div>
+      ${((g.setor==='cozinha'||g.setor==='bar') && g.linhas.some(l=>l.status!=='pendente')) ? `<button class="item-reimprimir" title="Imprimir de novo este item para ${g.setor==='bar'?'o bar':'a cozinha'}" onclick="reimprimirGrupo('${k}')">🖨</button>` : ''}
       <button class="item-remove" onclick="removerGrupo('${k}')">×</button>
     </div>`;
   }).join('') : '<div style="padding:10px 0;color:var(--ink-soft);font-size:13px;">Nenhum item adicionado ainda.</div>';
@@ -1670,7 +1673,8 @@ function renderTicket(){
         <h2>${rotuloUnidade(mesa)}</h2>
         <div class="meta">${mesa.comanda.numero ? `<strong>Comanda nº ${mesa.comanda.numero}</strong> · ` : ''}${mesa.comanda.cliente ? `Cliente: ${escapeHtml(mesa.comanda.cliente)} · ` : ''}${mesa.comanda.hospede ? `Hóspede: ${escapeHtml(mesa.comanda.hospede)}${mesa.comanda.visitante ? ' · Visitante: '+escapeHtml(mesa.comanda.visitante) : ''} · ` : ''}Garçom: ${escapeHtml(mesa.comanda.garcom)} · aberta ${fmtHora(mesa.comanda.abertaEm)}</div>
       </div>
-      <button class="btn-trocar-mesa" onclick="abrirTrocaMesa()">⇄ Trocar mesa</button>
+      <button class="btn-trocar-mesa" onclick="abrirTrocaMesa()" style="margin-right:6px;">⇄ Trocar mesa</button>
+      <button class="btn-trocar-mesa" onclick="editarNomeComandaAberta()" title="Corrigir o nome desta comanda">✎ Nome</button>
       <button class="ticket-close" onclick="fecharOverlay()">×</button>
     </div>
     <div class="ticket-subtabs">
@@ -1784,6 +1788,25 @@ function escapeHtml(str){
 }
 
 function mudarCategoria(c){ categoriaAtiva = c; buscaCardapio = ''; renderTicket(); }
+
+/* Corrige o nome da comanda enquanto ela ainda está aberta (qualquer usuário). */
+async function editarNomeComandaAberta(){
+  const mesa = mesas.find(m=>m.id===mesaAberta);
+  if(!mesa || !mesa.comanda) return;
+  const c = mesa.comanda;
+  const campo = c.cliente ? 'cliente' : c.hospede ? 'hospede' : (mesa.tipo==='chale' ? 'hospede' : 'cliente');
+  const atual = c[campo] || '';
+  const r = prompt(mesa.tipo==='chale' ? 'Nome do hóspede:' : 'Nome da comanda:', atual);
+  if(r === null) return;
+  const novo = r.trim();
+  if(mesa.tipo==='individual' && !novo){ mostrarErroSalvamento('A comanda individual precisa ter nome.'); return; }
+  if(novo === atual) return;
+  c[campo] = novo || null;
+  await salvarMesas();
+  renderTicket();
+  if(typeof renderMesas === 'function') renderMesas();
+  mostrarErroSalvamento('Nome atualizado ✓');
+}
 
 async function adicionarItemComanda(itemId){
   const mesa = mesas.find(m=>m.id===mesaAberta);
@@ -2232,7 +2255,7 @@ function verComandaFechada(historicoId){
     ${(h.editado && h.editado.length) ? `<div style="padding:8px 18px 0;font-size:12px;color:var(--text-dim);line-height:1.4;">✎ Editada: ${h.editado.map(e=>`${escapeHtml(e.mudancas.join('; '))} (${fmtDataHora(e.em)}, ${escapeHtml(e.por||'')})`).join(' · ')}</div>` : ''}
     <div class="ticket-actions">
       <button class="btn btn-ghost" onclick="fecharOverlay()">Fechar</button>
-      <button class="btn btn-ghost" onclick="abrirEdicaoComandaFechada('${h.id}')">✎ Editar ${isAdmin ? '' : 'nome'}</button>
+      <button class="btn btn-ghost" onclick="abrirEdicaoComandaFechada('${h.id}')">✎ Editar ${isAdmin ? '(itens, nome, pagamento)' : 'nome'}</button>
       ${isAdmin ? `<button class="btn btn-close" onclick="abrirCancelamentoFechada('${h.id}')">Cancelar comanda</button>` : ''}
     </div>
   `;
@@ -2245,6 +2268,8 @@ function abrirEdicaoComandaFechada(id){
   const h = historico.find(x=>x.id===id);
   if(!h) return;
   const nomeAtual = h.cliente || h.hospede || '';
+  edicaoHId = id;
+  edicaoItens = agruparItens(h.itens).map(g=>({itemId:g.itemId||null, nome:g.nome, preco:Number(g.preco)||0, qtd:g.qtd, obs:g.obs||'', setor:g.setor||'cozinha', categoria:g.categoria||''}));
   formaSelecionada = h.formaPagamento || FORMAS_PAGAMENTO[0];
   pagamentoDetalhado = null;
   const formas = [...FORMAS_PAGAMENTO, 'Combinado'];
@@ -2262,9 +2287,18 @@ function abrirEdicaoComandaFechada(id){
       <div class="ticket-section-title" style="margin-top:0;">Nome da comanda${h.tipo==='chale' ? ' (hóspede)' : ''}</div>
       <input type="text" id="editNomeInput" value="${escapeHtml(nomeAtual)}" placeholder="Nome" autocomplete="off"
         style="width:100%;padding:10px 12px;border-radius:6px;border:1px solid var(--paper-dim);font-family:'Inter',sans-serif;font-size:15px;background:#fff;">
-      ${isAdmin ? `<div class="ticket-section-title">Forma de pagamento</div>
+      ${isAdmin ? `<div class="ticket-section-title">Itens da comanda</div>
+      <div id="edItensBox"></div>
+      <div style="display:flex;gap:8px;margin-top:10px;">
+        <select id="edAddSelect" style="flex:1;min-width:0;padding:9px 8px;border-radius:6px;border:1px solid var(--paper-dim);font-size:14px;background:#fff;">
+          ${[...cardapio].sort((a,b)=>a.nome.localeCompare(b.nome,'pt-BR')).map(c=>`<option value="${c.id}">${escapeHtml(c.nome)} — ${fmtMoeda(c.preco)}</option>`).join('')}
+        </select>
+        <button class="btn btn-ghost" style="flex-shrink:0;" onclick="edItemAdicionar()">+ Adicionar</button>
+      </div>
+      <div id="edTotaisBox" style="margin-top:12px;font-size:13px;line-height:1.6;"></div>
+      <div class="ticket-section-title">Forma de pagamento</div>
       <div class="cat-chips" id="pagChips">
-        ${formas.map(f=>`<div class="chip ${f===formaSelecionada?'active':''}" data-forma="${f}" onclick="selecionarForma('${f}', ${h.total})">${f==='Combinado'?'Combinado (dividir)':f}</div>`).join('')}
+        ${formas.map(f=>`<div class="chip ${f===formaSelecionada?'active':''}" data-forma="${f}" onclick="selecionarForma('${f}', totalEdicao())">${f==='Combinado'?'Combinado (dividir)':f}</div>`).join('')}
       </div>
       <div id="pagamentoCombinadoBox" style="display:none;margin-top:12px;"></div>` : `<p style="font-size:12.5px;color:var(--text-dim);margin:14px 0 0;">A forma de pagamento só pode ser alterada pelo administrador.</p>`}
     </div>
@@ -2273,14 +2307,69 @@ function abrirEdicaoComandaFechada(id){
       <button class="btn btn-close" id="btnConfirmarPagamento" onclick="salvarEdicaoComandaFechada('${h.id}')" style="background:var(--green);">Salvar alterações</button>
     </div>
   `;
+  if(isAdmin) renderEdItens();
   if(isAdmin && formaSelecionada === 'Combinado'){
-    selecionarForma('Combinado', h.total);
+    selecionarForma('Combinado', totalEdicao());
     const det = h.pagamentoDetalhado || {};
     document.querySelectorAll('.input-pagamento-combinado').forEach(inp=>{
       if(det[inp.dataset.forma]) inp.value = det[inp.dataset.forma];
     });
-    atualizarRestantePagamento(h.total);
+    atualizarRestantePagamento(totalEdicao());
   }
+}
+
+/* ----- edição dos itens de uma comanda fechada (só administrador) ----- */
+let edicaoItens = [], edicaoHId = null;
+function totaisEdicao(){
+  const h = historico.find(x=>x.id===edicaoHId);
+  const subtotal = edicaoItens.reduce((a,i)=>a+i.preco*i.qtd,0);
+  const taxa = (h && (h.taxaServico||0) > 0.005) ? subtotal*0.10 : 0;
+  return {subtotal, taxa, total: subtotal+taxa};
+}
+function totalEdicao(){ return totaisEdicao().total; }
+function renderEdItens(){
+  const box = document.getElementById('edItensBox');
+  if(!box) return;
+  box.innerHTML = edicaoItens.length ? edicaoItens.map((it,i)=>`
+    <div class="item-line">
+      <div class="item-qty-ctrl">
+        <button class="qty-btn" onclick="edItemQtd(${i},-1)">−</button>${it.qtd}<button class="qty-btn" onclick="edItemQtd(${i},1)">+</button>
+      </div>
+      <div class="item-mid"><div class="item-name">${escapeHtml(it.nome)}</div>${it.obs?`<div class="item-obs">${escapeHtml(it.obs)}</div>`:''}</div>
+      <div class="item-price">${fmtMoeda(it.preco*it.qtd)}</div>
+      <button class="item-remove" onclick="edItemRemover(${i})">×</button>
+    </div>`).join('') : '<div style="color:var(--ink-soft);font-size:13px;">Nenhum item. Para zerar a venda, use "Cancelar comanda".</div>';
+  const t = totaisEdicao();
+  const h = historico.find(x=>x.id===edicaoHId);
+  const tb = document.getElementById('edTotaisBox');
+  if(tb) tb.innerHTML = `Subtotal ${fmtMoeda(t.subtotal)} · 10% garçom ${fmtMoeda(t.taxa)} · <strong>Total ${fmtMoeda(t.total)}</strong>${h && Math.abs(t.total-h.total)>=0.01 ? ` <span style="color:var(--red-dark);">(antes ${fmtMoeda(h.total)})</span>` : ''}`;
+  // se o pagamento é combinado, a soma precisa bater com o novo total
+  if(formaSelecionada === 'Combinado' && document.querySelector('.input-pagamento-combinado')) atualizarRestantePagamento(t.total);
+}
+function edItemQtd(i, d){
+  const it = edicaoItens[i]; if(!it) return;
+  it.qtd += d;
+  if(it.qtd <= 0) edicaoItens.splice(i,1);
+  renderEdItens();
+}
+function edItemRemover(i){ edicaoItens.splice(i,1); renderEdItens(); }
+function edItemAdicionar(){
+  const sel = document.getElementById('edAddSelect');
+  const c = cardapio.find(x=>x.id===sel.value);
+  if(!c) return;
+  const ex = edicaoItens.find(i=>!i.obs && semAcentoBusca(i.nome)===semAcentoBusca(c.nome) && Math.abs(i.preco-c.preco)<0.005);
+  if(ex) ex.qtd += 1;
+  else edicaoItens.push({itemId:c.id, nome:c.nome, preco:Number(c.preco)||0, qtd:1, obs:'', setor:c.setor||'cozinha', categoria:c.categoria||''});
+  renderEdItens();
+}
+function resumoMudancaItens(antes, depois){
+  const chave = i=>chaveItem(i);
+  const a = new Map(antes.map(g=>[chave(g), g.qtd])), b = new Map(depois.map(g=>[chave(g), g.qtd]));
+  const nome = new Map([...antes, ...depois].map(g=>[chave(g), g.nome]));
+  const out = [];
+  b.forEach((q,k)=>{ if(!a.has(k)) out.push(`+${q}x ${nome.get(k)}`); else if(a.get(k)!==q) out.push(`${nome.get(k)}: ${a.get(k)} → ${q}`); });
+  a.forEach((q,k)=>{ if(!b.has(k)) out.push(`removido ${q}x ${nome.get(k)}`); });
+  return out;
 }
 
 async function salvarEdicaoComandaFechada(id){
@@ -2291,14 +2380,26 @@ async function salvarEdicaoComandaFechada(id){
   if(h.tipo==='individual' && !nomeNovo){ mostrarErroSalvamento('A comanda individual precisa ter nome.'); return; }
   const campoNome = h.cliente ? 'cliente' : h.hospede ? 'hospede' : (h.tipo==='chale' ? 'hospede' : 'cliente');
 
+  // itens (só administrador): recalcula subtotal, 10% e total
+  let itensNovos = null, subNovo = h.subtotal, taxaNova = h.taxaServico||0, totalNovo = h.total, difItens = [];
+  if(isAdmin && edicaoHId === id){
+    if(edicaoItens.length === 0){ mostrarErroSalvamento('A comanda precisa ter ao menos 1 item. Para anular a venda, use "Cancelar comanda".'); return; }
+    difItens = resumoMudancaItens(agruparItens(h.itens), edicaoItens);
+    if(difItens.length){
+      itensNovos = edicaoItens.map(i=>({itemId:i.itemId||null, nome:i.nome, qtd:i.qtd, preco:i.preco, obs:i.obs||'', setor:i.setor||'cozinha', categoria:i.categoria||''}));
+      const t = totaisEdicao();
+      subNovo = Math.round(t.subtotal*100)/100; taxaNova = Math.round(t.taxa*100)/100; totalNovo = Math.round((t.subtotal+t.taxa)*100)/100;
+    }
+  }
   // quem não é administrador só altera o nome: a forma de pagamento fica como estava
   const formaNova = isAdmin ? formaSelecionada : h.formaPagamento;
   const detalheNovo = isAdmin ? (formaNova==='Combinado' ? (pagamentoDetalhado || {}) : null) : (h.pagamentoDetalhado || null);
   if(isAdmin && formaNova==='Combinado'){
     const soma = Object.values(detalheNovo).reduce((a,b)=>a+b,0);
-    if(Math.abs(soma - h.total) >= 0.01){ mostrarErroSalvamento('Os valores do pagamento combinado precisam somar o total.'); return; }
+    if(Math.abs(soma - totalNovo) >= 0.01){ mostrarErroSalvamento('Os valores do pagamento combinado precisam somar o total.'); return; }
   }
   const mudancas = [];
+  if(itensNovos) mudancas.push(`itens: ${difItens.join(', ')} (total ${fmtMoeda(h.total)} → ${fmtMoeda(totalNovo)})`);
   if(nomeNovo !== nomeAntigo) mudancas.push(`nome: "${nomeAntigo||'sem nome'}" → "${nomeNovo||'sem nome'}"`);
   const detAntigo = JSON.stringify(h.pagamentoDetalhado || null);
   const detNovo = JSON.stringify(detalheNovo);
@@ -2308,12 +2409,14 @@ async function salvarEdicaoComandaFechada(id){
 
   const registro = { em: new Date().toISOString(), por: usuarioLogadoEmail, mudancas };
   try{
-    await colVendas.doc(id).update({
+    const upd = {
       [campoNome]: nomeNovo || null,
       formaPagamento: formaNova,
       pagamentoDetalhado: detalheNovo,
       editado: firebase.firestore.FieldValue.arrayUnion(registro)
-    });
+    };
+    if(itensNovos){ upd.itens = itensNovos; upd.subtotal = subNovo; upd.taxaServico = taxaNova; upd.total = totalNovo; }
+    await colVendas.doc(id).update(upd);
   }catch(e){
     console.error('erro ao editar venda', e);
     mostrarErroSalvamento(e.code==='permission-denied' ? 'Sem permissão para salvar.' : 'Não foi possível salvar a alteração. Verifique a conexão.');
@@ -2322,6 +2425,7 @@ async function salvarEdicaoComandaFechada(id){
   h[campoNome] = nomeNovo || null;
   h.formaPagamento = formaNova;
   h.pagamentoDetalhado = detalheNovo;
+  if(itensNovos){ h.itens = itensNovos; h.subtotal = subNovo; h.taxaServico = taxaNova; h.total = totalNovo; }
   h.editado = [...(h.editado||[]), registro];
   formaSelecionada = FORMAS_PAGAMENTO[0];
   pagamentoDetalhado = null;
@@ -3811,6 +3915,46 @@ function enviarParaImpressao(texto, chaveImpressora, aoFalharTudo){
   const base64 = btoa(texto);
   const urlAppProprio = `fazendaparaiso://print?printer=${chaveImpressora}&data=${encodeURIComponent(base64)}`;
   tentarAbrirApp(urlAppProprio, aoFalharTudo);
+}
+
+/* Reimprime manualmente um item (já enviado) para a cozinha/bar, sem mexer no pedido.
+   Serve quando a impressão falhou e não se quer apagar e lançar o item de novo. */
+async function reimprimirGrupo(chaveEnc){
+  const chave = decodeURIComponent(chaveEnc);
+  const mesa = mesas.find(m=>m.id===mesaAberta);
+  if(!mesa || !mesa.comanda) return;
+  const linhas = mesa.comanda.itens.filter(i=>chaveItem(i)===chave);
+  if(!linhas.length) return;
+  const g = agruparItens(linhas)[0];
+  const setor = g.setor==='bar' ? 'bar' : 'cozinha';
+  const enviadas = linhas.filter(l=>l.status!=='pendente');
+  if(!enviadas.length){ mostrarErroSalvamento('Esse item ainda não foi enviado. Use "Enviar p/ cozinha".'); return; }
+  const totalEnv = enviadas.reduce((a,l)=>a+l.qtd,0);
+  const padrao = enviadas[enviadas.length-1].qtd;
+  let qtd = totalEnv;
+  if(totalEnv > 1){
+    const r = prompt(`Quantas unidades de "${g.nome}" imprimir de novo para ${setor==='bar'?'o bar':'a cozinha'}? (já enviadas: ${totalEnv})`, String(padrao));
+    if(r === null) return;
+    qtd = parseInt(String(r).replace(/\D/g,''),10);
+    if(!qtd || qtd < 1){ mostrarErroSalvamento('Quantidade inválida.'); return; }
+    if(qtd > totalEnv) qtd = totalEnv;
+  }
+  const itensSetor = [{nome:g.nome, qtd, obs:g.obs||'', setor}];
+  const texto = montarProducaoSetorTexto(mesa, setor, itensSetor);
+  const html = montarProducaoSetorHtml(mesa, setor, itensSetor);
+  if(isAndroid()){
+    enviarParaImpressao(texto, setor, ()=>{
+      const printArea = document.getElementById('printArea');
+      printArea.className = larguraImpressao===58 ? 'w58' : '';
+      printArea.innerHTML = html;
+      window.print();
+    });
+    return;
+  }
+  const printArea = document.getElementById('printArea');
+  printArea.className = larguraImpressao===58 ? 'w58' : '';
+  printArea.innerHTML = html;
+  window.print();
 }
 
 async function imprimirSetor(mesaId, setor){
